@@ -1382,8 +1382,11 @@
   /* ================= PÁGINA: USUÁRIOS ================= */
   async function pgUsuarios(c) {
     var perfis = await consulta(sb.from('perfis').select('codigo,nome').order('nome'));
-    var ppCt = await consulta(sb.from('perfil_permissoes').select('perfil_codigo').eq('permissao_codigo', 'contratos.ver'));
-    var perfisComCt = ppCt.map(function (x) { return x.perfil_codigo; });
+    var todasPerms = (await consulta(sb.from('permissoes').select('codigo,modulo,descricao').order('codigo'))).filter(function (p) { return !/^equipes\./.test(p.codigo); });
+    var ppTodas = await consulta(sb.from('perfil_permissoes').select('perfil_codigo,permissao_codigo'));
+    function padraoPerfil(perfil, cod) { return ppTodas.some(function (x) { return x.perfil_codigo === perfil && x.permissao_codigo === cod; }); }
+    var AREAS = [['dashboard', 'Início (painel)'], ['efetivo', 'Efetivo diário'], ['funcionarios', 'Funcionários'], ['obras', 'Obras'], ['empresas', 'Empresas'], ['contratos', 'Contratos de trabalho'],
+      ['fichas', 'Fichas de avaliação'], ['transferencias', 'Transferências'], ['relatorios', 'Relatórios'], ['sesmt', 'SESMT'], ['usuarios', 'Usuários e acessos'], ['auditoria', 'Auditoria'], ['config', 'Configurações e backup']];
     var tabela = el('div', { class: 'tw' }), form = el('div', { class: 'card', hidden: true }), codigoBox = el('div');
     var novo = el('button', { type: 'button', class: 'btn', text: 'Novo usuário' });
     limpar(c);
@@ -1396,24 +1399,55 @@
       if (u) login.disabled = true;
       var perfil = selecao(perfis.filter(function (p) { return p.codigo !== 'GESTOR' || (u && u.perfil === 'GESTOR'); }).map(function (p) { return [p.codigo, p.nome]; }), u ? u.perfil : 'USUARIO');
       var msg = el('p', { class: 'msg er', hidden: true }), salvar = el('button', { type: 'button', class: 'btn', text: 'Salvar' });
-      var ctChk = el('input', { type: 'checkbox' }), ctLinha = el('label', { style: 'flex-direction:row;align-items:center;gap:8px' }, [ctChk, 'Autorizar acesso a Contratos de Trabalho (ver e gerir)']);
-      var ctAntes = false;
-      function ajustaCt() { ctLinha.hidden = !u || perfisComCt.indexOf(perfil.value) >= 0; }
-      perfil.onchange = ajustaCt; ajustaCt();
-      if (u) consulta(sb.from('usuario_permissoes').select('permissao_codigo,concedida').eq('usuario_id', u.id).in('permissao_codigo', ['contratos.ver', 'contratos.gerir']))
-        .then(function (l) { ctAntes = l.some(function (x) { return x.concedida && x.permissao_codigo === 'contratos.ver'; }); ctChk.checked = ctAntes; }).catch(function () { /* ignora */ });
+      var flags = {}, overrides = {}, painelFlags = el('div');
+      async function montarFlags() {
+        limpar(painelFlags);
+        if (!u) { painelFlags.appendChild(el('p', { class: 'nota', text: 'Depois de cadastrar, edite o usuário para ajustar os acessos individuais.' })); return; }
+        if (perfil.value === 'ADM') { painelFlags.appendChild(el('p', { class: 'nota', text: 'Perfil ADM: acesso completo a todos os módulos (não ajustável, para evitar bloqueio do sistema).' })); return; }
+        painelFlags.appendChild(el('h2', { text: 'Acessos deste usuário', style: 'font-size:16px;margin:14px 0 4px' }));
+        painelFlags.appendChild(el('p', { class: 'nota', text: 'Marcado = liberado. Começa pelo padrão do perfil escolhido; o que você mudar fica como exceção só deste usuário (indicada ao lado). Vale também no banco de dados, não só no menu.' }));
+        var grade = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px;margin-top:8px' });
+        AREAS.forEach(function (a) {
+          var ps = todasPerms.filter(function (p) { return p.codigo.split('.')[0] === a[0]; }); if (!ps.length) return;
+          var box = el('fieldset', { style: 'border:1px solid #dfe3ee;border-radius:10px;padding:8px 10px' }, [el('legend', { text: a[1], style: 'font-weight:600;padding:0 4px' })]);
+          ps.forEach(function (p) {
+            var pad = padraoPerfil(perfil.value, p.codigo), ef = overrides.hasOwnProperty(p.codigo) ? overrides[p.codigo] : pad;
+            var chk = el('input', { type: 'checkbox' }); chk.checked = ef; flags[p.codigo] = chk;
+            var tag = el('span', { class: 'nota', style: 'font-size:11px' });
+            function marca() { var pd = padraoPerfil(perfil.value, p.codigo); tag.textContent = chk.checked === pd ? '' : (chk.checked ? ' · liberado só para ele' : ' · bloqueado só para ele'); tag.style.color = chk.checked === pd ? '' : '#8a5a00'; }
+            if (u.id === S.usuario.id && p.codigo === 'usuarios.gerenciar') chk.disabled = true;
+            chk.onchange = function () {
+              var mod = p.codigo.split('.')[0];
+              if (chk.checked && flags[mod + '.ver'] && !flags[mod + '.ver'].checked) { flags[mod + '.ver'].checked = true; flags[mod + '.ver'].onchange(); }
+              if (!chk.checked && /\.ver$/.test(p.codigo)) Object.keys(flags).forEach(function (k) { if (k !== p.codigo && k.split('.')[0] === mod && flags[k].checked) { flags[k].checked = false; flags[k].onchange(); } });
+              marca();
+            };
+            marca();
+            box.appendChild(el('label', { style: 'display:flex;flex-direction:row;align-items:flex-start;gap:8px;font-weight:400;margin:4px 0' }, [chk, el('span', {}, [document.createTextNode(p.descricao), tag])]));
+          });
+          grade.appendChild(box);
+        });
+        painelFlags.appendChild(grade);
+      }
+      if (u) consulta(sb.from('usuario_permissoes').select('permissao_codigo,concedida').eq('usuario_id', u.id))
+        .then(function (l) { l.forEach(function (x) { overrides[x.permissao_codigo] = x.concedida; }); montarFlags(); }).catch(function (e) { painelFlags.appendChild(el('p', { class: 'msg er', text: erroTexto(e) })); });
+      else montarFlags();
+      perfil.onchange = function () { overrides = {}; montarFlags(); };
       form.appendChild(el('div', { class: 'form' }, [el('label', {}, ['Nome completo', nome]), el('label', {}, ['Nome de usuário', login]), el('label', {}, ['Perfil', perfil])]));
-      form.appendChild(ctLinha);
+      form.appendChild(painelFlags);
       form.appendChild(el('div', { class: 'acoes', style: 'margin-top:12px' }, [salvar, el('button', { type: 'button', class: 'btn sec', text: 'Cancelar', onclick: function () { form.hidden = true; } })])); form.appendChild(msg);
       salvar.onclick = async function () {
         salvar.disabled = true;
         try {
           if (u) {
             await consulta(sb.from('usuarios').update({ nome: nome.value.trim(), perfil_codigo: perfil.value }).eq('id', u.id));
-            if (!ctLinha.hidden && ctChk.checked !== ctAntes) {
-              if (ctChk.checked) await consulta(sb.from('usuario_permissoes').upsert(['contratos.ver', 'contratos.gerir'].map(function (p) { return { usuario_id: u.id, permissao_codigo: p, concedida: true }; })));
-              else await consulta(sb.from('usuario_permissoes').delete().eq('usuario_id', u.id).in('permissao_codigo', ['contratos.ver', 'contratos.gerir']));
+            if (perfil.value !== 'ADM' && Object.keys(flags).length) {
+              var excecoes = [], padrao = [];
+              Object.keys(flags).forEach(function (cod) { if (flags[cod].checked === padraoPerfil(perfil.value, cod)) padrao.push(cod); else excecoes.push({ usuario_id: u.id, permissao_codigo: cod, concedida: flags[cod].checked }); });
+              if (excecoes.length) await consulta(sb.from('usuario_permissoes').upsert(excecoes));
+              if (padrao.length) await consulta(sb.from('usuario_permissoes').delete().eq('usuario_id', u.id).in('permissao_codigo', padrao));
             }
+            toast('Usuário e acessos salvos.', 'ok');
           }
           else { await rpc('admin_criar_usuario', { p_nome: nome.value, p_login: login.value, p_perfil: perfil.value }); alert('Usuário cadastrado. Envie o link do aplicativo e o nome de usuário ao colega: ele deve tocar em "Primeiro acesso / criar minha senha".'); }
           form.hidden = true; carregar();
