@@ -46,7 +46,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .selo.ok{background:var(--okbg);color:var(--ok)}.selo.av{background:var(--avbg);color:var(--av)}.selo.er{background:var(--erbg);color:var(--er)}.selo.ne{background:var(--nebg);color:var(--ne)}.selo.bl{background:var(--blbg);color:var(--bl)}
 details summary{cursor:pointer}
 /* acesso */
-#acesso,#ambientes{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:radial-gradient(1200px 600px at 10% -10%,#1A2A5C 0,transparent 60%),var(--navy)}
+#acesso,#ambientes,#negado{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:radial-gradient(1200px 600px at 10% -10%,#1A2A5C 0,transparent 60%),var(--navy)}
 .acessoCard{width:100%;max-width:430px;background:var(--card);border:1px solid var(--bd);border-radius:18px;padding:30px 26px;display:flex;flex-direction:column;gap:18px;box-shadow:0 20px 60px rgba(0,0,0,.35)}
 .acessoCard img{width:200px;height:auto}
 .acessoCard h1{margin:0;font:800 24px var(--fonteT);color:var(--tx);letter-spacing:-.01em}
@@ -172,7 +172,7 @@ footer.sis{padding:14px clamp(14px,3vw,32px);font-size:12px;color:var(--mut);bor
 <div id="acesso" hidden>
   <div class="acessoCard">
     <img src="icons/logo-masters.png" alt="Master's Engenharia">
-    <div><h1>Efetivo Diário</h1><p class="nota">RH e SESMT · entre com seu usuário</p></div>
+    <div><h1>Efetivo Diário</h1><p class="nota">RH e SESMT · entre com seu usuário</p><span id="lgModulo" class="selo" hidden style="margin-top:8px;background:#E0F2EF;color:#0B5E53">Acesso ao SESMT — Segurança do trabalho</span></div>
 
     <form id="fLogin" autocomplete="on">
       <div style="display:grid;gap:14px">
@@ -228,6 +228,20 @@ footer.sis{padding:14px clamp(14px,3vw,32px);font-size:12px;color:var(--mut);bor
   </div>
 </div>
 
+<!-- ============ SEM AUTORIZAÇÃO PARA O MÓDULO ============ -->
+<div id="negado" hidden>
+  <div class="ambBox">
+    <div class="marca" style="padding:0"><i>ED</i><span><b>Efetivo Diário</b><small>Masters Engenharia</small></span></div>
+    <div class="acessoCard" style="gap:12px">
+      <h1 style="font-size:21px">Acesso não autorizado</h1>
+      <p style="margin:0">Seu usuário não tem autorização para acessar o módulo <b id="negMod"></b>.</p>
+      <p class="nota" id="negUsuario"></p>
+      <p class="nota">Se precisar deste acesso, peça ao administrador para liberar em Usuários e acessos.</p>
+      <div class="acoes"><button type="button" class="btn sec" id="negRH">Ir para o RH</button><button type="button" class="btn" data-sair>Sair</button></div>
+    </div>
+  </div>
+</div>
+
 <!-- ============ APLICATIVO ============ -->
 <div id="app" hidden>
   <div class="casca">
@@ -270,7 +284,7 @@ footer.sis{padding:14px clamp(14px,3vw,32px);font-size:12px;color:var(--mut);bor
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
-<script src="config.js?v=1.7.0"></script>
-<script src="app.js?v=1.7.0"></script>
+<script src="config.js?v=1.7.1"></script>
+<script src="app.js?v=1.7.1"></script>
 </body>
 </html>

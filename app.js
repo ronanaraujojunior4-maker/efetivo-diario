@@ -148,8 +148,31 @@
     var j = {}; try { j = await r.json(); } catch (e) { j = { ok: false, mensagem: 'Resposta inválida do servidor.' }; }
     j.http = r.status; return j;
   }
+  /* ---------------- rotas diretas: #sesmt, #sesmt/<página>, #rh/<página> (e ?modulo=sesmt) ---------------- */
+  function rotaAlvo() {
+    var h = (location.hash || '').replace(/^#\/?/, '').toLowerCase(), q = (location.search || '').toLowerCase(), partes = h.split('/');
+    if (partes[0] === 'sesmt') return { amb: 'SESMT', pg: partes[1] || '' };
+    if (partes[0] === 'rh') return { amb: 'RH', pg: partes[1] || '' };
+    if (/[?&]modulo=sesmt/.test(q)) return { amb: 'SESMT', pg: '' };
+    if (/[?&]modulo=rh/.test(q)) return { amb: 'RH', pg: '' };
+    return { amb: null, pg: partes[0] || '' };
+  }
+  function temSESMT() { return !!S.usuario && (S.usuario.perfil === 'ADM' || S.perms.some(function (p) { return /^sesmt\./.test(p); })); }
+  function semAutorizacao(amb) {
+    $('acesso').hidden = true; $('app').hidden = true; $('ambientes').hidden = true; $('negado').hidden = false;
+    $('negMod').textContent = amb === 'SESMT' ? 'SESMT — Segurança do trabalho' : 'RH';
+    $('negUsuario').textContent = S.usuario ? S.usuario.nome + ' · ' + S.usuario.perfilNome : '';
+    var temRH = PAGINAS_RH.some(function (p) { return !p[2] || pode(p[2]); });
+    $('negRH').hidden = amb === 'RH' || !temRH;
+  }
+  $('negRH').onclick = function () { try { history.replaceState(null, '', location.pathname + '#rh'); } catch (e) { /* ignora */ } entrarNoApp('RH'); };
+  window.addEventListener('hashchange', function () {
+    if (!S.usuario) { pintarModuloLogin(); return; }
+    var a = rotaAlvo(); if (a.amb && a.amb !== S.ambiente) { if (a.amb === 'SESMT' && !temSESMT()) semAutorizacao('SESMT'); else entrarNoApp(a.amb); }
+  });
+  function pintarModuloLogin() { var a = rotaAlvo(); $('lgModulo').hidden = a.amb !== 'SESMT'; }
   function telaAcesso(qual, msg) {
-    $('app').hidden = true; $('ambientes').hidden = true; $('acesso').hidden = false;
+    $('app').hidden = true; $('ambientes').hidden = true; $('negado').hidden = true; $('acesso').hidden = false; pintarModuloLogin();
     $('fLogin').hidden = qual !== 'login'; $('fPrimeiro').hidden = qual !== 'primeiro'; $('fRecuperar').hidden = qual !== 'recuperar';
     $('lkLogin').hidden = qual === 'login'; $('lkPrimeiro').hidden = qual === 'primeiro'; $('lkRecuperar').hidden = qual === 'recuperar';
     if (qual === 'login') { mostrarMsg('lgMsg', msg || '', 'er'); setTimeout(function () { $('lgUsuario').focus(); }, 50); }
@@ -236,11 +259,13 @@
       S.usuario = c.usuario; S.perms = c.perms || [];
     }
     tocarSessao();
-    var temSESMT = S.perms.some(function (p) { return /^sesmt\./.test(p); }) || S.usuario.perfil === 'ADM';
-    if (temSESMT) mostrarAmbientes(); else entrarNoApp('RH');
+    var alvo = rotaAlvo();
+    if (alvo.amb === 'SESMT') { if (temSESMT()) entrarNoApp('SESMT'); else semAutorizacao('SESMT'); return; }   // entrada direta do SESMT: nunca cai no RH sozinho
+    if (alvo.amb === 'RH') { entrarNoApp('RH'); return; }
+    if (temSESMT()) mostrarAmbientes(); else entrarNoApp('RH');
   }
   function mostrarAmbientes() {
-    $('acesso').hidden = true; $('app').hidden = true; $('ambientes').hidden = false;
+    $('acesso').hidden = true; $('app').hidden = true; $('negado').hidden = true; $('ambientes').hidden = false;
     $('ambNome').textContent = S.usuario.nome; $('ambPerfil').textContent = 'Perfil ' + S.usuario.perfilNome;
   }
   $('ambRH').onclick = function () { entrarNoApp('RH'); };
@@ -280,8 +305,9 @@
   ];
   function paginasPermitidas() { return (S.ambiente === 'SESMT' ? PAGINAS_SESMT : PAGINAS_RH).filter(function (p) { return !p[2] || pode(p[2]); }); }
   function entrarNoApp(amb) {
+    if (amb === 'SESMT' && !temSESMT()) { semAutorizacao('SESMT'); return; }   // também protege a troca pela barra de endereço
     S.ambiente = amb;
-    $('acesso').hidden = true; $('ambientes').hidden = true; $('app').hidden = false;
+    $('acesso').hidden = true; $('ambientes').hidden = true; $('negado').hidden = true; $('app').hidden = false;
     $('topoNome').textContent = S.usuario.nome; $('topoPerfil').textContent = S.usuario.perfilNome; $('versao').textContent = 'versão ' + CFG.versao;
     $('topoIni').textContent = String(S.usuario.nome || '?').split(/\s+/).slice(0, 2).map(function (w) { return w.charAt(0); }).join('').toUpperCase();
     document.body.classList.toggle('sesmt', amb === 'SESMT'); $('migArea').textContent = amb === 'SESMT' ? 'SESMT · Segurança do trabalho' : 'RH · Recursos humanos';
@@ -291,7 +317,7 @@
     var p = paginasPermitidas(); montarMenu(p);
     if (amb === 'SESMT' && p.length <= 1) return pgSESMT();
     atualizarPendencias();
-    var alvo = S.alvoPg || (location.hash || '').replace('#', ''); S.alvoPg = null;
+    var ra = rotaAlvo(), alvo = S.alvoPg || ((!ra.amb || ra.amb === amb) ? ra.pg : ''); S.alvoPg = null;
     irPara(p.some(function (x) { return x[0] === alvo; }) ? alvo : (p[0] ? p[0][0] : 'config'));
   }
   var ICO = {
@@ -330,7 +356,7 @@
     S.pagina = p[0];
     document.querySelectorAll('#menu button').forEach(function (b) { if (b.getAttribute('data-p') === p[0]) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     abrirMenu(false); $('migPagina').textContent = p[1]; $('painelNot').hidden = true;
-    try { history.replaceState(null, '', '#' + p[0]); } catch (e) { /* ignora */ }
+    try { history.replaceState(null, '', location.pathname + location.search + '#' + (S.ambiente === 'SESMT' ? 'sesmt/' : 'rh/') + p[0]); } catch (e) { /* ignora */ }
     document.title = p[1] + ' — Efetivo Diário Masters';
     var c = limpar($('conteudo'));
     c.appendChild(el('p', { class: 'nota', text: 'Carregando…' }));
