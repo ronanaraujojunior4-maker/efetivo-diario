@@ -261,7 +261,7 @@
 
   /* ---------------- navegação ---------------- */
   var PAGINAS_RH = [
-    ['inicio', 'Início', 'dashboard.ver', pgDashboard],
+    ['inicio', 'Painel do RH', 'dashboard.ver', pgDashboard],
     ['efetivo', 'Efetivo Diário', 'efetivo.ver', pgEfetivo],
     ['funcionarios', 'Funcionários', 'funcionarios.ver', pgFuncionarios],
     ['obras', 'Obras', 'obras.ver', pgObras],
@@ -281,26 +281,53 @@
   function entrarNoApp(amb) {
     S.ambiente = amb;
     $('acesso').hidden = true; $('ambientes').hidden = true; $('app').hidden = false;
-    $('topoNome').textContent = S.usuario.nome; $('topoPerfil').textContent = S.usuario.perfilNome; $('versao').textContent = 'v' + CFG.versao;
+    $('topoNome').textContent = S.usuario.nome; $('topoPerfil').textContent = S.usuario.perfilNome; $('versao').textContent = 'versão ' + CFG.versao;
+    $('topoIni').textContent = String(S.usuario.nome || '?').split(/\s+/).slice(0, 2).map(function (w) { return w.charAt(0); }).join('').toUpperCase();
+    document.body.classList.toggle('sesmt', amb === 'SESMT'); $('migArea').textContent = amb === 'SESMT' ? 'SESMT · Segurança do trabalho' : 'RH · Recursos humanos';
     document.querySelectorAll('#ambTroca button').forEach(function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-amb') === amb ? 'true' : 'false'); });
     $('ambTroca').hidden = !(S.usuario.perfil === 'ADM' || S.perms.some(function (p) { return /^sesmt\./.test(p); }));
     atualizarConexao(); atualizarSeloFila(); ligarTempoReal();
     var p = paginasPermitidas(); montarMenu(p);
     if (amb === 'SESMT' && p.length <= 1) return pgSESMT();
-    var alvo = (location.hash || '').replace('#', '');
+    atualizarPendencias();
+    var alvo = S.alvoPg || (location.hash || '').replace('#', ''); S.alvoPg = null;
     irPara(p.some(function (x) { return x[0] === alvo; }) ? alvo : (p[0] ? p[0][0] : 'config'));
   }
+  var ICO = {
+    inicio: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
+    efetivo: '<rect x="4" y="4" width="16" height="17" rx="2"/><path d="M8 2v4M16 2v4M4 10h16M8 15l2 2 4-4"/>',
+    transferencias: '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
+    funcionarios: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5M16 4.5a3.5 3.5 0 0 1 0 7M18.5 14.6c1.6.8 2.6 2.6 3 5.4"/>',
+    obras: '<path d="M3 21h18M5 21V9l7-5 7 5v12M10 21v-5h4v5"/>',
+    empresas: '<rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M8 7h2M14 7h2M8 11h2M14 11h2M8 15h2M14 15h2"/>',
+    contratos: '<path d="M6 2h9l4 4v16H6zM14 2v5h5M9 13h7M9 17h5"/>',
+    fichas: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 3v3h6V3M9 12l2 2 4-4"/>',
+    relatorios: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+    usuarios: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
+    config: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
+    aso: '<path d="M12 21s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.6-7 10-7 10z"/>'
+  };
+  var GRUPO = { inicio: 'Operação', efetivo: 'Operação', transferencias: 'Operação', funcionarios: 'Cadastros', obras: 'Cadastros', empresas: 'Cadastros',
+    contratos: 'Recursos humanos', fichas: 'Recursos humanos', relatorios: 'Recursos humanos', usuarios: 'Sistema', config: 'Sistema', aso: 'Saúde e segurança' };
+  var ORDEM_GRUPOS = ['Operação', 'Cadastros', 'Recursos humanos', 'Saúde e segurança', 'Sistema'];
+  function icone(id, tam) { var sp = document.createElement('span'); sp.style.display = 'inline-flex'; sp.setAttribute('aria-hidden', 'true');
+    sp.innerHTML = '<svg width="' + (tam || 18) + '" height="' + (tam || 18) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + (ICO[id] || ICO.inicio) + '</svg>'; return sp; }
   function montarMenu(paginas) {
-    var m = limpar($('menu'));
-    paginas.forEach(function (p) {
-      m.appendChild(el('button', { type: 'button', 'data-p': p[0], text: p[1], onclick: function () { irPara(p[0]); } }));
+    var m = limpar($('menu')), ult = null;
+    var ordem = paginas.map(function (p, i) { return [p, i]; }).sort(function (a, b) { return (ORDEM_GRUPOS.indexOf(GRUPO[a[0][0]] || 'Sistema') - ORDEM_GRUPOS.indexOf(GRUPO[b[0][0]] || 'Sistema')) || (a[1] - b[1]); }).map(function (x) { return x[0]; });
+    ordem.forEach(function (p) {
+      var g = GRUPO[p[0]] || 'Sistema';
+      if (g !== ult) { m.appendChild(el('div', { class: 'grp', text: g })); ult = g; }
+      m.appendChild(el('button', { type: 'button', 'data-p': p[0], onclick: function () { irPara(p[0]); } }, [icone(p[0]), el('span', { text: p[1] }), el('span', { class: 'bdg', hidden: true })]));
     });
+    pintarBadges();
   }
+  function abrirMenu(a) { $('lateral').classList.toggle('aberto', a); $('veu').classList.toggle('aberto', a); $('menuBtn').setAttribute('aria-expanded', a ? 'true' : 'false'); }
   function irPara(id) {
     var p = paginasPermitidas().filter(function (x) { return x[0] === id; })[0] || paginasPermitidas()[0];
     S.pagina = p[0];
     document.querySelectorAll('#menu button').forEach(function (b) { if (b.getAttribute('data-p') === p[0]) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
-    $('menu').classList.remove('aberto'); $('menuBtn').setAttribute('aria-expanded', 'false');
+    abrirMenu(false); $('migPagina').textContent = p[1]; $('painelNot').hidden = true;
     try { history.replaceState(null, '', '#' + p[0]); } catch (e) { /* ignora */ }
     document.title = p[1] + ' — Efetivo Diário Masters';
     var c = limpar($('conteudo'));
@@ -308,7 +335,60 @@
     Promise.resolve(p[3](c)).catch(function (e) { limpar(c); c.appendChild(el('p', { class: 'msg er', text: erroTexto(e) })); });
     window.scrollTo(0, 0);
   }
-  $('menuBtn').onclick = function () { var m = $('menu'), a = !m.classList.contains('aberto'); m.classList.toggle('aberto', a); this.setAttribute('aria-expanded', a ? 'true' : 'false'); };
+  $('menuBtn').onclick = function () { abrirMenu(!$('lateral').classList.contains('aberto')); };
+  $('veu').onclick = function () { abrirMenu(false); };
+  /* ---------------- tema: claro (padrão), escuro, automático ---------------- */
+  var TEMAS = ['claro', 'escuro', 'auto'], ROT_TEMA = { claro: 'Tema claro', escuro: 'Tema escuro', auto: 'Tema automático (do aparelho)' };
+  function aplicarTema(t) { document.documentElement.setAttribute('data-tema', t); try { localStorage.setItem('efetivo-tema', t); } catch (e) { /* ignora */ } $('temaBtn').setAttribute('aria-label', ROT_TEMA[t] + ' — tocar para trocar'); $('temaBtn').title = ROT_TEMA[t]; }
+  $('temaBtn').onclick = function () { var at = document.documentElement.getAttribute('data-tema') || 'claro'; var nv = TEMAS[(TEMAS.indexOf(at) + 1) % 3]; aplicarTema(nv); toast(ROT_TEMA[nv] + '.', 'ok'); };
+  aplicarTema(document.documentElement.getAttribute('data-tema') || 'claro');
+  /* ---------------- pendências (sino e números no menu), respeitando permissões ---------------- */
+  S.pend = [];
+  async function atualizarPendencias() {
+    if (!S.usuario) return;
+    var l = [];
+    try {
+      if (pode('contratos.ver')) {
+        var cs = await consulta(sb.from('contratos_situacao').select('alerta'));
+        var venc = cs.filter(function (x) { return x.alerta === 'VENCIDO_SEM_DECISAO'; }).length, dec = cs.filter(function (x) { return x.alerta === 'DECISAO_PENDENTE' || x.alerta === 'VENCE_EM_BREVE'; }).length;
+        if (venc) l.push({ n: venc, t: 'Contratos de experiência vencidos sem decisão', tipo: 'er', amb: 'RH', pg: 'contratos', badge: 'contratos', ir: function () { S.ctAlerta = 'VENCIDO_SEM_DECISAO'; } });
+        if (dec) l.push({ n: dec, t: 'Contratos aguardando decisão ou vencendo', tipo: 'av', amb: 'RH', pg: 'contratos', ir: function () { S.ctAlerta = ''; } });
+      }
+      if (pode('sesmt.aso')) {
+        var as = await rpc('aso_situacoes'), base = S.cache.base, ativos = {};
+        if (base) base.funcionarios.forEach(function (f) { if (f.situacao === 'ativo') ativos[f.id] = 1; });
+        var av = as.filter(function (x) { return (!base || ativos[x.funcionario_id]) && x.status === 'VENCIDO'; }).length, ap = as.filter(function (x) { return (!base || ativos[x.funcionario_id]) && (x.status === 'VENCENDO' || x.status === 'PENDENTE'); }).length;
+        if (av) l.push({ n: av, t: 'ASOs vencidos', tipo: 'er', amb: 'SESMT', pg: 'aso', badge: 'aso', ir: function () { S.asoFiltro = 'VENCIDO'; } });
+        if (ap) l.push({ n: ap, t: 'ASOs vencendo ou pendentes de atualização', tipo: 'av', amb: 'SESMT', pg: 'aso', ir: function () { S.asoFiltro = 'VENCENDO'; } });
+      }
+      if (pode('empresas.gerir') && S.cache.base) {
+        var se = S.cache.base.funcionarios.filter(function (f) { return f.situacao === 'ativo' && !f.empresa_id; }).length;
+        if (se) l.push({ n: se, t: 'Funcionários ativos sem empresa de vínculo', tipo: 'ne', amb: 'RH', pg: 'funcionarios' });
+      }
+    } catch (e) { return; }
+    S.pend = l; pintarBadges(); if (S.pintarPendDash) S.pintarPendDash();
+  }
+  function pintarBadges() {
+    document.querySelectorAll('#menu .bdg').forEach(function (b) { b.hidden = true; });
+    (S.pend || []).forEach(function (p) { if (!p.badge) return; var b = document.querySelector('#menu button[data-p="' + p.badge + '"] .bdg'); if (b && S.ambiente === p.amb) { b.hidden = false; b.textContent = p.n > 99 ? '99+' : String(p.n); } });
+    var tot = (S.pend || []).filter(function (p) { return p.tipo !== 'ne'; }).reduce(function (a, p) { return a + p.n; }, 0), q = $('notQt');
+    q.hidden = !tot; q.textContent = tot > 99 ? '99+' : String(tot);
+    $('notBtn').setAttribute('aria-label', tot ? tot + ' pendências' : 'Pendências');
+  }
+  function irPendencia(p) { $('painelNot').hidden = true; if (p.ir) p.ir(); if (S.ambiente !== p.amb) { S.alvoPg = p.pg; entrarNoApp(p.amb); } else irPara(p.pg); }
+  function abrirPendencias() {
+    var pn = $('painelNot');
+    if (!pn.hidden) { pn.hidden = true; $('notBtn').setAttribute('aria-expanded', 'false'); return; }
+    limpar(pn); pn.hidden = false; $('notBtn').setAttribute('aria-expanded', 'true');
+    pn.appendChild(el('h3', { text: 'Pendências' }));
+    if (!S.pend.length) pn.appendChild(el('p', { class: 'nota', style: 'padding:6px 10px 12px', text: 'Nada pendente no momento.' }));
+    S.pend.forEach(function (p) {
+      pn.appendChild(el('button', { type: 'button', class: 'it', onclick: function () { irPendencia(p); } },
+        [el('span', { class: 'n', text: String(p.n), style: 'color:var(--' + p.tipo + ')' }), el('span', {}, [el('b', { text: p.t, style: 'font-weight:600;display:block' }), el('small', { class: 'nota', text: (p.amb === 'SESMT' ? 'SESMT' : 'RH') + ' · abrir' })])]));
+    });
+  }
+  $('notBtn').onclick = abrirPendencias;
+  document.addEventListener('click', function (e) { var pn = $('painelNot'); if (!pn.hidden && !pn.contains(e.target) && !$('notBtn').contains(e.target)) { pn.hidden = true; $('notBtn').setAttribute('aria-expanded', 'false'); } });
 
   /* ---------------- tempo real ---------------- */
   var recarregarAgendado = null;
@@ -327,6 +407,7 @@
   function aoMudar() {
     clearTimeout(recarregarAgendado);
     recarregarAgendado = setTimeout(function () {
+      atualizarPendencias();
       if (S.pagina === 'inicio' && S.recarregarDashboard) S.recarregarDashboard(true);
       if (S.pagina === 'transferencias' && S.recarregarTransf) S.recarregarTransf();
       if (S.pagina === 'fichas' && S.recarregarFichas) S.recarregarFichas();
@@ -367,11 +448,26 @@
     var aoVivo = el('p', { id: 'aoVivo', class: 'ao-vivo' }); pintarAoVivo(aoVivo);
     var kpis = el('div', { class: 'kpis' }), tabela = el('div', { class: 'tw' }), barras = el('div'), sits = el('div', { class: 'acoes' });
     limpar(c);
+    var pendBox = el('div', { style: 'display:grid;gap:10px' }), rap = el('div', { class: 'rapidos' });
     c.appendChild(el('div', { class: 'cab' }, [
-      el('div', {}, [el('h1', { class: 'tit', text: 'Dashboard de Efetivo' }), aoVivo]),
-      el('div', { class: 'filtros' }, [el('label', {}, ['Data', dataI]), el('label', {}, ['Obra', obraS])])
+      el('div', {}, [el('h1', { class: 'tit', text: 'Painel do RH' }), el('p', { class: 'nota', style: 'font-size:15px;margin-top:4px', text: 'Efetivo, contratos e cadastros em tempo real.' }), aoVivo]),
+      el('div', { class: 'filtros', style: 'padding:10px' }, [el('label', {}, ['Data', dataI]), el('label', {}, ['Obra', obraS])])
     ]));
+    [['efetivo', 'Lançar efetivo', 'efetivo.lancar', 'efetivo'], ['funcionarios', 'Funcionários', 'funcionarios.ver', 'funcionarios'], ['contratos', 'Contratos de trabalho', 'contratos.ver', 'contratos'],
+     ['fichas', 'Emitir ficha de avaliação', 'fichas.emitir', 'fichas'], ['relatorios', 'Exportar relatório', 'relatorios.exportar', 'relatorios']].forEach(function (q) {
+      if (pode(q[2])) rap.appendChild(el('button', { type: 'button', class: 'rapido', onclick: function () { irPara(q[3]); } }, [icone(q[0], 22), el('span', { text: q[1] })]));
+    });
+    if (pode('sesmt.aso')) rap.appendChild(el('button', { type: 'button', class: 'rapido', onclick: function () { S.alvoPg = 'aso'; entrarNoApp('SESMT'); } }, [icone('aso', 22), el('span', { text: 'ASO (SESMT)' })]));
     c.appendChild(kpis);
+    var secPend = el('section', { class: 'card', style: 'display:grid;gap:12px' }, [el('h2', { text: 'Pendências prioritárias' }), pendBox]);
+    c.appendChild(el('div', { class: 'duas' }, [secPend, el('section', { class: 'card', style: 'display:grid;gap:12px;align-content:start' }, [el('h2', { text: 'Acesso rápido' }), rap])]));
+    S.pintarPendDash = function () {
+      if (!document.body.contains(pendBox)) { S.pintarPendDash = null; return; }
+      limpar(pendBox);
+      if (!S.pend.length) { pendBox.appendChild(el('p', { class: 'msg ok', text: 'Nenhuma pendência para o seu acesso.' })); return; }
+      S.pend.forEach(function (p) { pendBox.appendChild(el('button', { type: 'button', class: 'pend ' + p.tipo, onclick: function () { irPendencia(p); } }, [el('b', { text: String(p.n) }), el('span', { text: p.t + (p.amb === 'SESMT' ? ' (SESMT)' : '') })])); });
+    };
+    S.pintarPendDash();
     c.appendChild(el('div', { class: 'duas' }, [
       el('section', { class: 'card' }, [el('h2', { text: 'Efetivo por obra', style: 'margin-bottom:10px' }), tabela]),
       el('section', { class: 'card' }, [el('h2', { text: 'Presentes por obra', style: 'margin-bottom:10px' }), barras,
@@ -402,11 +498,12 @@
       });
       limpar(kpis);
       [['Funcionários ativos', Object.keys(ativos).length, lista.length + ' com registro no dia', ''],
-       ['Presentes', pres, 'atrasados: ' + atr + ' (contam como efetivo)', 'color:#394086'],
-       ['Faltas', falt, 'no dia', 'color:#b00e0e'],
+       ['Presentes', pres, 'atrasados: ' + atr + ' (contam como efetivo)', 'color:var(--azul)'],
+       ['Faltas', falt, 'no dia', 'color:var(--er)'],
        ['Outras situações', lista.length - pres - falt, 'atrasado, atestado, folga, férias, afastado', ''],
        ['Obras com efetivo', Object.keys(obrasEf).length, 'de ' + base.obras.length + ' obras cadastradas', '']
       ].forEach(function (k) { kpis.appendChild(el('div', { class: 'card kpi' }, [el('small', { text: k[0] }), el('b', { text: k[1], style: k[3] }), el('small', { text: k[2], style: 'font-weight:400' })])); });
+      if (S.pintarPendDash) S.pintarPendDash();
 
       var linhas = Object.keys(porObra).map(function (k) { return porObra[k]; }).sort(function (a, b) { return b.total - a.total; });
       limpar(tabela); limpar(barras); limpar(sits);
@@ -523,7 +620,7 @@
           if (e.bloqueio) { li.appendChild(el('p', { class: 'msg av', text: 'Já registrado em outra obra nesta data: ' + nomeObra(e.bloqueio) })); }
           else if (e.incluido) {
             li.appendChild(botoesSituacao(e.status, function (s) { e.status = s; }));
-            var det = el('details', {}, [el('summary', { text: 'Atividade e observação deste funcionário', style: 'font-size:13px;color:#394086;cursor:pointer;min-height:32px' })]);
+            var det = el('details', {}, [el('summary', { text: 'Atividade e observação deste funcionário', style: 'font-size:13px;color:var(--azul);cursor:pointer;min-height:32px' })]);
             var a = el('input', { value: e.atividade, placeholder: 'Atividade (se diferente do grupo)' }); a.oninput = function () { e.atividade = a.value; };
             var o = el('input', { value: e.observacao, placeholder: 'Observação (opcional)' }); o.oninput = function () { e.observacao = o.value; };
             det.appendChild(el('div', { class: 'extra' }, [a, o]));
@@ -712,7 +809,7 @@
         tb.appendChild(el('tr', {}, [el('td', { text: f.nome }), el('td', { text: f.matricula || '' }), el('td', { text: f.funcao_texto || '' }), el('td', { text: f.admissao ? dataBR(f.admissao) : '' }),
           el('td', {}, [f.empresa_id ? document.createTextNode(nomeEmp(f.empresa_id)) : el('span', { class: 'selo av', text: 'Sem empresa' })]),
           verAso ? el('td', {}, [seloAso(asoSit[f.id])]) : null,
-          el('td', {}, [el('span', { class: 'selo ' + (f.situacao === 'ativo' ? 'ok' : 'ne'), text: f.situacao === 'ativo' ? 'Ativo' : 'Desligado' + (f.desligado_em ? ' em ' + dataBR(f.desligado_em) : '') })]), el('td', { text: f.pendencias || '', style: 'font-size:13px;color:#8a5a00' }), el('td', {}, [acoes])]));
+          el('td', {}, [el('span', { class: 'selo ' + (f.situacao === 'ativo' ? 'ok' : 'ne'), text: f.situacao === 'ativo' ? 'Ativo' : 'Desligado' + (f.desligado_em ? ' em ' + dataBR(f.desligado_em) : '') })]), el('td', { text: f.pendencias || '', style: 'font-size:13px;color:var(--av)' }), el('td', {}, [acoes])]));
       });
       limpar(tabela);
       tabela.appendChild(el('p', { class: 'nota', text: n + ' funcionário(s)', style: 'margin-bottom:8px' }));
@@ -869,7 +966,7 @@
     async function carregar() {
       lista = await consulta(sb.from('contratos_situacao').select('*').order('proximo_vencimento', { ascending: true, nullsFirst: false }));
       limpar(kpis);
-      [['VENCIDO_SEM_DECISAO', 'color:#b00e0e'], ['VENCE_EM_BREVE', 'color:#8a5a00'], ['DECISAO_PENDENTE', 'color:#8a5a00'], ['EM_DIA', 'color:#394086'], ['CONCLUIDO', '']].forEach(function (k) {
+      [['VENCIDO_SEM_DECISAO', 'color:var(--er)'], ['VENCE_EM_BREVE', 'color:var(--av)'], ['DECISAO_PENDENTE', 'color:var(--av)'], ['EM_DIA', 'color:var(--azul)'], ['CONCLUIDO', '']].forEach(function (k) {
         var n = lista.filter(function (x) { return x.alerta === k[0]; }).length;
         var card = el('button', { type: 'button', class: 'card kpi', style: 'text-align:left;cursor:pointer;border:0', onclick: function () { fAlerta.value = k[0]; S.ctAlerta = k[0]; pintar(); } },
           [el('small', { text: ROT_ALERTA[k[0]][0] }), el('b', { text: n, style: k[1] })]);
@@ -906,7 +1003,7 @@
       var ev = await consulta(sb.from('contratos_eventos').select('*').eq('contrato_id', id).order('em', { ascending: false }));
       var fichas = await consulta(sb.from('fichas_avaliacao').select('*').eq('contrato_id', id).order('emitida_em', { ascending: false }));
       limpar(painel);
-      var box = el('section', { class: 'card', style: 'display:grid;gap:10px;border:2px solid #394086' });
+      var box = el('section', { class: 'card', style: 'display:grid;gap:10px;border:1px solid var(--azul)' });
       var aberto = ['EM_EXPERIENCIA', 'PRORROGADO', 'PENDENTE_DECISAO'].indexOf(x.situacao) >= 0;
       box.appendChild(el('div', { class: 'cab' }, [el('h2', { text: x.funcionario_nome + (x.matricula ? ' · ' + x.matricula : '') }),
         el('button', { type: 'button', class: 'btn sec min', text: 'Fechar', onclick: function () { limpar(painel); } })]));
@@ -937,7 +1034,7 @@
         var p1 = el('input', { type: 'number', min: '1', max: '90', value: String(x.periodo1_dias), style: 'max-width:110px' });
         var p2 = el('input', { type: 'number', min: '0', max: '89', value: x.periodo2_dias ? String(x.periodo2_dias) : '', style: 'max-width:110px', placeholder: 'vazio' });
         var mot = el('input', { placeholder: 'Motivo do ajuste' });
-        box.appendChild(el('details', {}, [el('summary', { text: 'Ajustar prazos deste contrato (ex.: 30 + 60, 60 + 30)', style: 'cursor:pointer;color:#394086' }),
+        box.appendChild(el('details', {}, [el('summary', { text: 'Ajustar prazos deste contrato (ex.: 30 + 60, 60 + 30)', style: 'cursor:pointer;color:var(--azul)' }),
           el('div', { class: 'acoes', style: 'align-items:end;margin-top:8px' }, [el('label', {}, ['1º período (dias)', p1]), el('label', {}, ['2º período (dias)', p2]), el('label', { style: 'flex:1' }, ['Motivo', mot]),
             el('button', { type: 'button', class: 'btn sec', text: 'Salvar prazos', onclick: function () { acao('contrato_definir_periodos', { p_contrato: id, p_periodo1: Number(p1.value), p_periodo2: p2.value ? Number(p2.value) : null, p_motivo: mot.value }, 'Prazos atualizados.'); } })])]));
       }
@@ -1012,7 +1109,7 @@
         catch (e) { limpar(res).appendChild(el('p', { class: 'msg er', text: erroTexto(e) })); }
       };
       function bloco(titulo, itens, fmt, tipo) {
-        var d = el('details', { open: itens.length > 0 && tipo !== 'ok' }, [el('summary', { text: titulo + ': ' + itens.length, style: 'cursor:pointer;font-weight:700' + (tipo === 'er' && itens.length ? ';color:#b00e0e' : '') })]);
+        var d = el('details', { open: itens.length > 0 && tipo !== 'ok' }, [el('summary', { text: titulo + ': ' + itens.length, style: 'cursor:pointer;font-weight:700' + (tipo === 'er' && itens.length ? ';color:var(--er)' : '') })]);
         var ul = el('ul', { style: 'margin:6px 0 0 18px;font-size:14px' }); itens.forEach(function (i) { ul.appendChild(el('li', { text: fmt(i) })); }); d.appendChild(ul); return d;
       }
       function mostrar(r) {
@@ -1172,9 +1269,9 @@
       grade.appendChild(el('table', {}, [el('thead', {}, [el('tr', {}, [el('th', { text: 'Critério (toque na nota; toque de novo para apagar)' })].concat([0,1,2,3,4,5,6,7,8,9,10].map(function (n) { return el('th', { text: n }); })))]), tb]));
       var bNotas = el('button', { type: 'button', class: 'btn', text: 'Emitir com as notas e imprimir' });
       var bBranco = el('button', { type: 'button', class: 'btn sec', text: 'Emitir em branco e imprimir' });
-      form.appendChild(el('section', { class: 'card', style: 'display:grid;gap:10px;border:2px solid #394086' }, [el('h2', { text: 'Emitir ficha de avaliação — período de experiência' }),
+      form.appendChild(el('section', { class: 'card', style: 'display:grid;gap:10px;border:1px solid var(--azul)' }, [el('h2', { text: 'Emitir ficha de avaliação — período de experiência' }),
         el('div', { class: 'form' }, [el('label', {}, ['Funcionário *', fs]), el('label', {}, ['Obra', ob]), el('label', {}, ['Avaliador', aval])]), info,
-        el('details', {}, [el('summary', { text: 'Preencher as notas no aplicativo (opcional)', style: 'cursor:pointer;color:#394086;font-weight:700' }), grade,
+        el('details', {}, [el('summary', { text: 'Preencher as notas no aplicativo (opcional)', style: 'cursor:pointer;color:var(--azul);font-weight:700' }), grade,
           el('p', {}, ['Média final (soma ÷ 7): ', media]), el('div', { class: 'form' }, [el('label', {}, ['Parecer', parecer]), el('label', {}, ['Observações', obs])])]),
         el('div', { class: 'acoes' }, [bNotas, bBranco, el('button', { type: 'button', class: 'btn sec', text: 'Cancelar', onclick: function () { limpar(form); } })])]));
       async function emitir(comNotas) {
@@ -1418,12 +1515,12 @@
         var grade = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px;margin-top:8px' });
         AREAS.forEach(function (a) {
           var ps = todasPerms.filter(function (p) { return p.codigo.split('.')[0] === a[0]; }); if (!ps.length) return;
-          var box = el('fieldset', { style: 'border:1px solid #dfe3ee;border-radius:10px;padding:8px 10px' }, [el('legend', { text: a[1], style: 'font-weight:600;padding:0 4px' })]);
+          var box = el('fieldset', { style: 'border:1px solid var(--bd);border-radius:10px;padding:8px 10px' }, [el('legend', { text: a[1], style: 'font-weight:600;padding:0 4px' })]);
           ps.forEach(function (p) {
             var pad = padraoPerfil(perfil.value, p.codigo), ef = overrides.hasOwnProperty(p.codigo) ? overrides[p.codigo] : pad;
             var chk = el('input', { type: 'checkbox' }); chk.checked = ef; flags[p.codigo] = chk;
             var tag = el('span', { class: 'nota', style: 'font-size:11px' });
-            function marca() { var pd = padraoPerfil(perfil.value, p.codigo); tag.textContent = chk.checked === pd ? '' : (chk.checked ? ' · liberado só para ele' : ' · bloqueado só para ele'); tag.style.color = chk.checked === pd ? '' : '#8a5a00'; }
+            function marca() { var pd = padraoPerfil(perfil.value, p.codigo); tag.textContent = chk.checked === pd ? '' : (chk.checked ? ' · liberado só para ele' : ' · bloqueado só para ele'); tag.style.color = chk.checked === pd ? '' : 'var(--av)'; }
             if (u.id === S.usuario.id && p.codigo === 'usuarios.gerenciar') chk.disabled = true;
             chk.onchange = function () {
               var mod = p.codigo.split('.')[0];
@@ -1472,9 +1569,9 @@
           if (!confirm('Gerar um código de recuperação para ' + u.nome + '? A senha atual continua valendo até a pessoa criar outra.')) return;
           try {
             var r = await rpc('admin_gerar_codigo', { p_usuario_id: u.id });
-            limpar(codigoBox).appendChild(el('section', { class: 'card', style: 'display:grid;gap:8px;border:2px solid #394086' }, [
+            limpar(codigoBox).appendChild(el('section', { class: 'card', style: 'display:grid;gap:8px;border:1px solid var(--azul)' }, [
               el('h2', { text: 'Código para ' + r.nome }), el('p', { class: 'nota', text: 'Envie ao usuário. Ele abre "Esqueci minha senha", informa o usuário e o código e cria a nova senha. Validade: 72 horas. Este código não será mostrado de novo.' }),
-              el('p', { style: 'font-family:monospace;font-size:16px;word-break:break-all;background:#f3f4f8;padding:10px;border-radius:8px', text: 'Usuário: ' + r.usuario + '\nCódigo: ' + r.codigo }),
+              el('p', { style: 'font-family:monospace;font-size:16px;word-break:break-all;background:var(--card2);padding:10px;border-radius:8px', text: 'Usuário: ' + r.usuario + '\nCódigo: ' + r.codigo }),
               el('button', { type: 'button', class: 'btn sec min', text: 'Copiar', onclick: function () { try { navigator.clipboard.writeText('Usuário: ' + r.usuario + '\nCódigo: ' + r.codigo); toast('Copiado.', 'ok'); } catch (e) { toast('Copie manualmente.', 'av'); } } }),
               el('button', { type: 'button', class: 'btn sec min', text: 'Fechar', onclick: function () { limpar(codigoBox); } })]));
             carregar();
@@ -1572,7 +1669,7 @@
       limpar(kpis);
       [['VALIDO', 'Válidos'], ['VENCENDO', 'Vencem em até ' + alerta + ' dias'], ['VENCIDO', 'Vencidos'], ['PENDENTE', 'Pendentes de atualização'], ['SEM_ASO', 'Sem ASO (ativos)']].forEach(function (k) {
         kpis.appendChild(el('button', { type: 'button', class: 'card kpi', style: 'text-align:left;cursor:pointer;border:0', onclick: function () { modo.value = 'func'; fSt.value = k[0]; S.asoFiltro = k[0]; pintar(); } },
-          [el('small', { text: k[1] }), el('b', { text: String(cont[k[0]]), style: k[0] === 'VENCIDO' ? 'color:#b3261e' : k[0] === 'VENCENDO' || k[0] === 'PENDENTE' ? 'color:#8a5a00' : '' })]));
+          [el('small', { text: k[1] }), el('b', { text: String(cont[k[0]]), style: k[0] === 'VENCIDO' ? 'color:var(--er)' : k[0] === 'VENCENDO' || k[0] === 'PENDENTE' ? 'color:var(--av)' : '' })]));
       });
       var tb = el('tbody'), n = 0, cab;
       if (modo.value === 'func') {
