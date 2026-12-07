@@ -307,6 +307,7 @@
     ['painel', 'Painel SESMT', 'sesmt.ver', pgPainelSESMT],
     ['aso', 'ASO', 'sesmt.aso', pgASO],
     ['integracoes', 'Integrações', 'sesmt.integracao', pgIntegracoes],
+    ['liberacoes', 'Liberações', 'liberacoes.ver', pgLiberacoes],
     ['config', 'Configurações', null, pgConfig]
   ];
   function paginasPermitidas() { return (S.ambiente === 'SESMT' ? (temSESMT() ? PAGINAS_SESMT : []) : (temRH() ? PAGINAS_RH : [])).filter(function (p) { return !p[2] || pode(p[2]); }); }
@@ -339,11 +340,12 @@
     usuarios: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
     config: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
     aso: '<path d="M12 21s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.6-7 10-7 10z"/>',
+    liberacoes: '<path d="M4 4h12l4 4v12H4z"/><path d="M8 12l2.5 2.5L16 9"/>',
     painel: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
     integracoes: '<path d="M12 3l8 4v5c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V7z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>'
   };
   var GRUPO = { inicio: 'Operação', efetivo: 'Operação', transferencias: 'Operação', funcionarios: 'Cadastros', obras: 'Cadastros', empresas: 'Cadastros',
-    contratos: 'Recursos humanos', fichas: 'Recursos humanos', relatorios: 'Recursos humanos', usuarios: 'Sistema', config: 'Sistema', aso: 'Saúde e segurança', integracoes: 'Saúde e segurança', painel: 'Acompanhamento' };
+    contratos: 'Recursos humanos', fichas: 'Recursos humanos', relatorios: 'Recursos humanos', usuarios: 'Sistema', config: 'Sistema', aso: 'Saúde e segurança', integracoes: 'Saúde e segurança', liberacoes: 'Saúde e segurança', painel: 'Acompanhamento' };
   var ORDEM_GRUPOS = ['Acompanhamento', 'Operação', 'Cadastros', 'Recursos humanos', 'Saúde e segurança', 'Sistema'];
   function icone(id, tam) { var sp = document.createElement('span'); sp.style.display = 'inline-flex'; sp.setAttribute('aria-hidden', 'true');
     sp.innerHTML = '<svg width="' + (tam || 18) + '" height="' + (tam || 18) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + (ICO[id] || ICO.inicio) + '</svg>'; return sp; }
@@ -1555,7 +1557,7 @@
     var ppTodas = await consulta(sb.from('perfil_permissoes').select('perfil_codigo,permissao_codigo'));
     function padraoPerfil(perfil, cod) { return ppTodas.some(function (x) { return x.perfil_codigo === perfil && x.permissao_codigo === cod; }); }
     var AREAS = [['rh', 'Módulo RH (entrada)'], ['dashboard', 'Início (painel)'], ['efetivo', 'Efetivo diário'], ['funcionarios', 'Funcionários'], ['obras', 'Obras'], ['empresas', 'Empresas'], ['contratos', 'Contratos de trabalho'],
-      ['fichas', 'Fichas de avaliação'], ['transferencias', 'Transferências'], ['relatorios', 'Relatórios'], ['sesmt', 'Módulo SESMT (entrada e funcionalidades)'], ['aso', 'ASO (situação, sem dados médicos)'], ['integracao', 'Integrações (situação por obra)'], ['usuarios', 'Usuários e acessos'], ['auditoria', 'Auditoria'], ['config', 'Configurações e backup']];
+      ['fichas', 'Fichas de avaliação'], ['transferencias', 'Transferências'], ['relatorios', 'Relatórios'], ['sesmt', 'Módulo SESMT (entrada e funcionalidades)'], ['aso', 'ASO (situação, sem dados médicos)'], ['integracao', 'Integrações (situação por obra)'], ['liberacoes', 'Liberações (portaria)'], ['usuarios', 'Usuários e acessos'], ['auditoria', 'Auditoria'], ['config', 'Configurações e backup']];
     var tabela = el('div', { class: 'tw' }), form = el('div', { class: 'card', hidden: true }), codigoBox = el('div');
     var novo = el('button', { type: 'button', class: 'btn', text: 'Novo usuário' });
     limpar(c);
@@ -1682,6 +1684,185 @@
   }
 
   /* ================= SESMT (etapa 5) ================= */
+  /* ================= SESMT: LIBERAÇÕES (relação mensal para a portaria do cliente) ================= */
+  var MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+  var CAMPOS_LIB = [['ordem', 'Nº'], ['nome', 'Nome completo'], ['matricula', 'Matrícula'], ['cpf', 'CPF'], ['rg', 'RG'], ['funcao', 'Função'], ['admissao', 'Admissão'],
+    ['empresa', 'Empresa de vínculo'], ['empresa_cnpj', 'CNPJ da empresa'], ['obra', 'Obra'], ['cliente', 'Cliente'], ['tipos', 'Integrações'], ['integracao_data', 'Data da integração'],
+    ['integracao_validade', 'Validade da integração'], ['situacao', 'Situação']];
+  function carregarLib(url, global) {
+    if (window[global]) return Promise.resolve(window[global]);
+    return new Promise(function (ok, ko) { var s = document.createElement('script'); s.src = url; s.onload = function () { window[global] ? ok(window[global]) : ko(new Error('Biblioteca não carregou.')); }; s.onerror = function () { ko(new Error('Sem internet para gerar o arquivo. Tente novamente conectado.')); }; document.head.appendChild(s); });
+  }
+  function valorLib(a, campo, i, rel) {
+    if (campo === 'ordem') return i + 1;
+    if (campo === 'obra') return rel.obra ? rel.obra.nome : '';
+    if (campo === 'cliente') return rel.cliente;
+    if (campo === 'admissao' || campo === 'integracao_data' || campo === 'integracao_validade') return a[campo] ? dataBR(a[campo]) : (campo === 'integracao_validade' ? 'Sem validade' : '');
+    return a[campo] == null ? '' : String(a[campo]);
+  }
+  function nomeArqLib(rel, ext) { return ('Liberacao_' + rel.cliente + '_' + (rel.obra ? rel.obra.nome : '') + '_' + rel.ano + '-' + String(rel.mes).padStart(2, '0') + '_v' + rel.versao).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9_-]+/g, '_') + '.' + ext; }
+  function baixar(blob, nome) { var u = URL.createObjectURL(blob), a = document.createElement('a'); a.href = u; a.download = nome; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(u); a.remove(); }, 1000); }
+  async function exportarLiberacao(relId, formato) {
+    var rel = await rpc('liberacao_exportar', { p_relatorio: relId, p_formato: formato });   // o banco confere a permissão do formato e registra a exportação
+    var mod = rel.modelo || {}, cols = (mod.colunas || []).length ? mod.colunas : CAMPOS_LIB.slice(0, 6).map(function (c) { return { campo: c[0], titulo: c[1] }; });
+    var ref = MESES[rel.mes - 1] + '/' + rel.ano, emis = dataHoraBR(rel.emitido_em), linhas = rel.aptos.map(function (a, i) { return cols.map(function (c) { return valorLib(a, c.campo, i, rel); }); });
+    var info = [['Cliente', rel.cliente], ['Obra', (rel.obra.codigo ? rel.obra.codigo + ' — ' : '') + rel.obra.nome], ['Mês de referência', ref], ['Emissão', emis + ' (integrações conferidas em ' + dataBR(rel.data_referencia_validade) + ')'], ['Responsável', rel.emitido_por_nome || ''], ['Versão', String(rel.versao)], ['Total de funcionários', String(rel.aptos.length)]];
+    if (formato === 'EXCEL') {
+      var EJ = await carregarLib('https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js', 'ExcelJS');
+      var wb = new EJ.Workbook(); wb.creator = 'Efetivo Diário — Masters'; var ws = wb.addWorksheet('Liberação', { pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+      var n = cols.length, borda = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
+      ws.mergeCells(1, 1, 1, n); var t = ws.getCell(1, 1); t.value = mod.titulo || 'RELAÇÃO DE FUNCIONÁRIOS PARA LIBERAÇÃO DE ACESSO'; t.font = { bold: true, size: 14, color: { argb: 'FFFFFFFF' } }; t.alignment = { horizontal: 'center', vertical: 'middle' }; t.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B1530' } }; ws.getRow(1).height = 26;
+      ws.mergeCells(2, 1, 2, n); ws.getCell(2, 1).value = 'MASTERS ENGENHARIA'; ws.getCell(2, 1).font = { bold: true, size: 11 }; ws.getCell(2, 1).alignment = { horizontal: 'center' };
+      info.forEach(function (k, i) { var r = 3 + i; ws.getCell(r, 1).value = k[0] + ':'; ws.getCell(r, 1).font = { bold: true }; if (n > 2) ws.mergeCells(r, 2, r, n); ws.getCell(r, 2).value = k[1]; });
+      var h = 3 + info.length + 1;
+      cols.forEach(function (c, j) { var ce = ws.getCell(h, j + 1); ce.value = c.titulo; ce.font = { bold: true, color: { argb: 'FFFFFFFF' } }; ce.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2459E0' } }; ce.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }; ce.border = borda; });
+      ws.getRow(h).height = 22;
+      linhas.forEach(function (l, i) { l.forEach(function (v, j) { var ce = ws.getCell(h + 1 + i, j + 1); ce.value = v; ce.border = borda; ce.alignment = { vertical: 'middle', horizontal: cols[j].campo === 'nome' || cols[j].campo === 'empresa' || cols[j].campo === 'funcao' ? 'left' : 'center' };
+        if (i % 2) ce.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4F6FA' } }; }); });
+      cols.forEach(function (c, j) { var w = Math.max(String(c.titulo).length, 6); linhas.forEach(function (l) { w = Math.max(w, String(l[j]).length); }); ws.getColumn(j + 1).width = Math.min(50, w + 3); });
+      if (n >= 1 && ws.getColumn(1).width < 16) ws.getColumn(1).width = 16;
+      var rod = h + linhas.length + 2; ws.mergeCells(rod, 1, rod, n); ws.getCell(rod, 1).value = 'Relação gerada pelo Efetivo Diário (Masters Engenharia). Somente funcionários com integração válida nesta obra na data de emissão.'; ws.getCell(rod, 1).font = { italic: true, size: 9, color: { argb: 'FF5A6480' } };
+      ws.views = [{ state: 'frozen', ySplit: h }];
+      var buf = await wb.xlsx.writeBuffer(); baixar(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), nomeArqLib(rel, 'xlsx'));
+    } else {
+      await carregarLib('https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js', 'jspdf');
+      if (!window.jspdf.jsPDF.API.autoTable) await new Promise(function (ok, ko) { var s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js'; s.onload = ok; s.onerror = function () { ko(new Error('Sem internet para gerar o PDF.')); }; document.head.appendChild(s); });
+      var doc = new window.jspdf.jsPDF({ orientation: cols.length > 6 ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' }), L = doc.internal.pageSize.getWidth();
+      try { var img = await fetch('icons/logo-masters.png').then(function (r) { return r.blob(); }).then(function (b) { return new Promise(function (ok) { var fr = new FileReader(); fr.onload = function () { ok(fr.result); }; fr.readAsDataURL(b); }); }); doc.addImage(img, 'PNG', 14, 10, 42, 13); } catch (e) { /* sem logo */ }
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(13); doc.setTextColor(11, 21, 48); doc.text(mod.titulo || 'RELAÇÃO DE FUNCIONÁRIOS PARA LIBERAÇÃO DE ACESSO', L - 14, 15, { align: 'right', maxWidth: L - 80 });
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(60, 70, 112);
+      var y = 30; info.forEach(function (k) { doc.setFont('helvetica', 'bold'); doc.text(k[0] + ':', 14, y); doc.setFont('helvetica', 'normal'); doc.text(String(k[1]), 58, y); y += 5; });
+      doc.autoTable({ startY: y + 2, head: [cols.map(function (c) { return c.titulo; })], body: linhas, theme: 'grid', styles: { fontSize: 9, cellPadding: 2, textColor: [15, 26, 51] },
+        headStyles: { fillColor: [11, 21, 48], textColor: 255, fontStyle: 'bold', halign: 'center' }, alternateRowStyles: { fillColor: [244, 246, 250] }, margin: { left: 14, right: 14, bottom: 18 },
+        didDrawPage: function () { var p = doc.internal.getNumberOfPages(); doc.setFontSize(8); doc.setTextColor(90, 100, 128);
+          doc.text('Efetivo Diário — Masters Engenharia · ' + rel.cliente + ' · ' + ref + ' · versão ' + rel.versao, 14, doc.internal.pageSize.getHeight() - 8);
+          doc.text('Página ' + p + ' de {total}', L - 14, doc.internal.pageSize.getHeight() - 8, { align: 'right' }); } });
+      if (typeof doc.putTotalPages === 'function') doc.putTotalPages('{total}');
+      var yf = doc.lastAutoTable.finalY + 10; if (yf > doc.internal.pageSize.getHeight() - 30) { doc.addPage(); yf = 20; }
+      doc.setFontSize(9); doc.text('Somente funcionários com integração válida nesta obra na data de emissão.', 14, yf);
+      doc.text('Emitido por ' + (rel.emitido_por_nome || '') + ' em ' + emis + '.', 14, yf + 5);
+      baixar(doc.output('blob'), nomeArqLib(rel, 'pdf'));
+    }
+  }
+  async function pgLiberacoes(c) {
+    if (!pode('liberacoes.ver')) { limpar(c).appendChild(el('p', { class: 'msg er', text: 'Seu usuário não tem acesso a Liberações.' })); return; }
+    var base = await carregarBase(true), obras = base.obras.filter(function (o) { return o.situacao === 'ativa'; });
+    function cliDe(o) { return String((o.cliente && o.cliente.trim()) || o.nome).toUpperCase(); }
+    var clis = []; obras.forEach(function (o) { var k = cliDe(o); if (clis.indexOf(k) < 0) clis.push(k); }); clis.sort();
+    var hoje = new Date(), cli = selecao([['', 'Todos os clientes']].concat(clis.map(function (k) { return [k, k]; })), S.libCli || (clis.filter(function (k) { return /FLEX/.test(k); })[0] || ''));
+    var obra = el('select'), mes = selecao(MESES.map(function (m, i) { return [i + 1, m]; }), S.libMes || hoje.getMonth() + 1), ano = el('input', { type: 'number', min: '2020', max: '2100', value: String(S.libAno || hoje.getFullYear()), style: 'max-width:110px' });
+    function pintarObras() { var at = obra.value || S.libObra || ''; limpar(obra); obra.appendChild(el('option', { value: '', text: '— escolha a obra —' }));
+      obras.filter(function (o) { return !cli.value || cliDe(o) === cli.value; }).forEach(function (o) { var op = el('option', { value: o.id, text: nomeObra(o) }); if (o.id === at) op.selected = true; obra.appendChild(op); });
+      if (!obra.value) { var unica = obra.options.length === 2 ? obra.options[1].value : ''; if (unica) obra.value = unica; } }
+    cli.onchange = function () { S.libCli = cli.value; obra.value = ''; pintarObras(); }; pintarObras();
+    var bCons = el('button', { type: 'button', class: 'btn', text: 'Consultar' }), res = el('div', { style: 'display:grid;gap:18px' }), hist = el('div'), cfgBox = el('div');
+    var bCfg = el('button', { type: 'button', class: 'btn sec', text: 'Modelos por cliente' }); bCfg.hidden = !pode('liberacoes.config');
+    limpar(c);
+    c.appendChild(el('div', { class: 'cab' }, [el('div', {}, [el('h1', { class: 'tit', text: 'Liberações' }), el('p', { class: 'nota', style: 'font-size:15px;margin-top:4px', text: 'Relação mensal para a portaria do cliente. Entra só quem tem integração válida na obra escolhida, conferida na data de emissão.' })]), bCfg]));
+    c.appendChild(cfgBox);
+    c.appendChild(el('div', { class: 'filtros' }, [el('label', {}, ['Empresa cliente', cli]), el('label', { style: 'flex:1;min-width:220px' }, ['Obra', obra]), el('label', {}, ['Mês de referência', mes]), el('label', {}, ['Ano', ano]), bCons]));
+    c.appendChild(res); c.appendChild(hist);
+    function tabela(cab, linhas) { var tb = el('tbody'); linhas.forEach(function (l) { tb.appendChild(el('tr', {}, l.map(function (v) { return v instanceof Node ? el('td', {}, [v]) : el('td', { text: v == null ? '' : String(v) }); }))); });
+      return el('div', { class: 'tw' }, [el('table', {}, [el('thead', {}, [el('tr', {}, cab.map(function (h) { return el('th', { text: h }); }))]), tb])]); }
+    function mostrar(v, rel) {
+      limpar(res);
+      var k = el('div', { class: 'kpis' });
+      [['Aptos para liberação', v.aptos.length, 'color:var(--ok)'], ['Com pendências', v.pendentes.length, v.pendentes.length ? 'color:var(--er)' : ''], ['Integrações conferidas em', dataBR(v.data_validade), 'font-size:24px']].forEach(function (x) { k.appendChild(el('div', { class: 'card kpi' }, [el('small', { text: x[0] }), el('b', { text: String(x[1]), style: x[2] })])); });
+      res.appendChild(k);
+      res.appendChild(el('p', { class: 'nota', text: 'Cliente: ' + v.obra.cliente + ' · Obra: ' + v.obra.nome + ' · Integrações exigidas nesta obra: ' + ((v.exigidas || []).join(', ') || 'nenhuma configurada') }));
+      var acoes = el('div', { class: 'acoes', style: 'align-items:center' });
+      if (rel) {
+        acoes.appendChild(el('span', { class: 'selo ok', text: 'Versão ' + rel.versao + ' de ' + MESES[rel.mes - 1] + '/' + rel.ano + ' gravada' }));
+        if (pode('liberacoes.excel')) acoes.appendChild(el('button', { type: 'button', class: 'btn', text: 'Exportar Excel (.xlsx)', onclick: function () { exp(rel.relatorio_id, 'EXCEL', this); } }));
+        if (pode('liberacoes.pdf')) acoes.appendChild(el('button', { type: 'button', class: 'btn sec', text: 'Exportar PDF', onclick: function () { exp(rel.relatorio_id, 'PDF', this); } }));
+      } else if (pode('liberacoes.gerar')) {
+        acoes.appendChild(el('button', { type: 'button', class: 'btn', text: 'Gerar relação de ' + MESES[mes.value - 1] + '/' + ano.value, onclick: async function () {
+          if (!v.aptos.length && !confirm('Nenhum funcionário apto nesta obra. Gerar mesmo assim (relação vazia)?')) return;
+          this.disabled = true;
+          try { var g = await rpc('liberacao_gerar', { p_obra: obra.value, p_ano: Number(ano.value), p_mes: Number(mes.value) }); toast('Relação gerada (versão ' + g.versao + '). Escolha o formato para exportar.', 'ok'); mostrar(g, g); carregarHist(); }
+          catch (e) { toast(erroTexto(e), 'er'); this.disabled = false; }
+        } }));
+        acoes.appendChild(el('span', { class: 'nota', text: 'Gerar grava uma versão; versões anteriores do mesmo mês ficam no histórico.' }));
+      }
+      res.appendChild(acoes);
+      res.appendChild(el('section', { class: 'card', style: 'display:grid;gap:10px' }, [el('h2', { text: 'A) Funcionários aptos para liberação (' + v.aptos.length + ')' }),
+        v.aptos.length ? tabela(['Nº', 'Nome completo', 'Matrícula', 'CPF', 'Empresa de vínculo', 'Função', 'Integração', 'Válida até', 'Situação'], v.aptos.map(function (a, i) {
+          return [i + 1, a.nome, a.matricula || '', a.cpf || '', a.empresa || 'não definida', a.funcao || '', a.integracao_data ? dataBR(a.integracao_data) : '', a.integracao_validade ? dataBR(a.integracao_validade) : 'sem validade', seloInt('INTEGRADO')]; }))
+          : el('p', { class: 'msg av', text: 'Nenhum funcionário com integração válida nesta obra hoje.' })]));
+      var pend = el('section', { class: 'card', style: 'display:grid;gap:10px' }, [el('h2', { text: 'B) Pendências para o Coordenador de Segurança (' + v.pendentes.length + ')' }),
+        el('p', { class: 'nota', text: 'Não entram na relação de liberados. A pendência só sai daqui quando a integração for regularizada no módulo Integrações.' })]);
+      if (!v.pendentes.length) pend.appendChild(el('p', { class: 'msg ok', text: 'Nenhuma pendência nesta obra.' }));
+      else {
+        var linhasP = [];
+        v.pendentes.forEach(function (p) { (p.itens || []).forEach(function (it) { linhasP.push([p.nome, p.empresa || 'não definida', v.obra.nome, it.motivo, it.providencia,
+          pode('sesmt.integracao') ? el('button', { type: 'button', class: 'btn sec min', text: 'Regularizar', onclick: function () { S.intBusca = p.nome; S.intFiltro = ''; irPara('integracoes'); } }) : '']); }); });
+        pend.appendChild(tabela(['Funcionário', 'Empresa de vínculo', 'Obra', 'Motivo da pendência', 'Providência necessária', ''], linhasP));
+      }
+      res.appendChild(pend);
+    }
+    async function exp(id, f, b) { if (b) b.disabled = true; try { await exportarLiberacao(id, f); toast('Arquivo ' + (f === 'EXCEL' ? 'Excel' : 'PDF') + ' gerado.', 'ok'); carregarHist(); } catch (e) { toast(erroTexto(e), 'er'); } finally { if (b) b.disabled = false; } }
+    async function consultar() {
+      if (!obra.value) { toast('Escolha a obra.', 'er'); return; }
+      S.libObra = obra.value; S.libMes = Number(mes.value); S.libAno = Number(ano.value);
+      bCons.disabled = true; limpar(res).appendChild(el('p', { class: 'nota', text: 'Consultando integrações…' }));
+      try { mostrar(await rpc('liberacao_consultar', { p_obra: obra.value }), null); carregarHist(); } catch (e) { limpar(res).appendChild(el('p', { class: 'msg er', text: erroTexto(e) })); } finally { bCons.disabled = false; }
+    }
+    async function carregarHist() {
+      limpar(hist); if (!pode('liberacoes.historico')) return;
+      var q = sb.from('liberacoes_relatorios').select('id,obra_id,cliente,ano,mes,versao,emitido_em,emitido_por_nome,qtd_aptos,qtd_pendentes').order('emitido_em', { ascending: false }).limit(60);
+      if (obra.value) q = q.eq('obra_id', obra.value);
+      var l = await consulta(q), exps = l.length ? await consulta(sb.from('liberacoes_exportacoes').select('relatorio_id,formato,em,por_nome').in('relatorio_id', l.map(function (x) { return x.id; }))) : [];
+      var box = el('section', { class: 'card', style: 'display:grid;gap:10px' }, [el('h2', { text: 'Histórico de relações' + (obra.value ? ' desta obra' : '') })]);
+      if (!l.length) box.appendChild(el('p', { class: 'nota', text: 'Nenhuma relação gerada ainda.' }));
+      else box.appendChild(tabela(['Cliente', 'Obra', 'Referência', 'Versão', 'Emitida em', 'Por', 'Aptos', 'Pendências', 'Exportações', ''], l.map(function (r) {
+        var ex = exps.filter(function (e) { return e.relatorio_id === r.id; }), o = base.obras.filter(function (x) { return x.id === r.obra_id; })[0];
+        var ac = el('div', { class: 'acoes' });
+        if (pode('liberacoes.excel')) ac.appendChild(el('button', { type: 'button', class: 'btn sec min', text: 'Excel', onclick: function () { exp(r.id, 'EXCEL', this); } }));
+        if (pode('liberacoes.pdf')) ac.appendChild(el('button', { type: 'button', class: 'btn sec min', text: 'PDF', onclick: function () { exp(r.id, 'PDF', this); } }));
+        return [r.cliente, nomeObra(o), MESES[r.mes - 1] + '/' + r.ano, 'v' + r.versao, dataHoraBR(r.emitido_em), r.emitido_por_nome || '', r.qtd_aptos, r.qtd_pendentes,
+          ex.length ? ex.map(function (e) { return e.formato; }).join(', ') : '—', ac]; })));
+      hist.appendChild(box);
+    }
+    bCfg.onclick = async function () {
+      limpar(cfgBox);
+      var mods = await consulta(sb.from('liberacao_modelos').select('*').order('cliente'));
+      var sel = selecao(clis.concat(['PADRAO']).map(function (k) { return [k, k === 'PADRAO' ? 'PADRÃO (clientes sem modelo próprio)' : k]; }), cli.value || 'PADRAO');
+      var area = el('div', { style: 'display:grid;gap:10px' });
+      var box = el('section', { class: 'card', style: 'display:grid;gap:12px' }, [el('h2', { text: 'Modelo de exportação por cliente' }),
+        el('p', { class: 'nota', text: 'Escolha as colunas, a ordem e o título de cada uma. Vale para Excel e PDF. Relações já geradas mantêm o modelo da época.' }), el('label', { style: 'max-width:420px' }, ['Cliente', sel]), area,
+        el('button', { type: 'button', class: 'btn sec', text: 'Fechar', style: 'justify-self:start', onclick: function () { limpar(cfgBox); } })]);
+      function pintar() {
+        limpar(area);
+        var m = mods.filter(function (x) { return x.cliente === sel.value; })[0], base0 = m || mods.filter(function (x) { return x.cliente === 'PADRAO'; })[0] || { titulo: '', colunas: [] };
+        var tit = el('input', { value: base0.titulo || '' }), lista = (base0.colunas || []).map(function (c) { return { campo: c.campo, titulo: c.titulo }; });
+        CAMPOS_LIB.forEach(function (c) { if (!lista.some(function (x) { return x.campo === c[0]; })) lista.push({ campo: c[0], titulo: c[1].toUpperCase(), fora: true }); });
+        lista.forEach(function (x) { x.on = !x.fora; });
+        var ul = el('div', { style: 'display:grid;gap:6px' });
+        function desenha() { limpar(ul); lista.forEach(function (x, i) {
+          var ck = el('input', { type: 'checkbox', style: 'width:22px;height:22px;min-height:0' }); ck.checked = x.on; ck.onchange = function () { x.on = ck.checked; };
+          var t = el('input', { value: x.titulo, style: 'max-width:320px' }); t.oninput = function () { x.titulo = t.value; };
+          var rot = (CAMPOS_LIB.filter(function (c) { return c[0] === x.campo; })[0] || [0, x.campo])[1];
+          ul.appendChild(el('div', { class: 'acoes', style: 'align-items:center;flex-wrap:nowrap' }, [ck, el('span', { text: rot, style: 'min-width:170px;font-size:14px' }), t,
+            el('button', { type: 'button', class: 'btn sec min', text: '↑', 'aria-label': 'Subir ' + rot, onclick: function () { if (i) { lista.splice(i - 1, 0, lista.splice(i, 1)[0]); desenha(); } } }),
+            el('button', { type: 'button', class: 'btn sec min', text: '↓', 'aria-label': 'Descer ' + rot, onclick: function () { if (i < lista.length - 1) { lista.splice(i + 1, 0, lista.splice(i, 1)[0]); desenha(); } } })])); }); }
+        desenha();
+        area.appendChild(el('p', { class: 'nota', text: m ? 'Modelo próprio deste cliente.' : 'Sem modelo próprio: usando o PADRÃO. Salvar cria o modelo deste cliente.' }));
+        area.appendChild(el('label', {}, ['Título do relatório', tit])); area.appendChild(ul);
+        area.appendChild(el('button', { type: 'button', class: 'btn', text: 'Salvar modelo', style: 'justify-self:start', onclick: async function () {
+          var cols = lista.filter(function (x) { return x.on; }).map(function (x) { return { campo: x.campo, titulo: x.titulo.trim() || x.campo }; });
+          if (!cols.length) { toast('Escolha ao menos uma coluna.', 'er'); return; }
+          try { if (m) await consulta(sb.from('liberacao_modelos').update({ titulo: tit.value.trim() || 'RELAÇÃO DE FUNCIONÁRIOS PARA LIBERAÇÃO DE ACESSO', colunas: cols }).eq('cliente', sel.value));
+            else await consulta(sb.from('liberacao_modelos').insert({ cliente: sel.value, titulo: tit.value.trim() || 'RELAÇÃO DE FUNCIONÁRIOS PARA LIBERAÇÃO DE ACESSO', colunas: cols }));
+            toast('Modelo salvo. Vale para as próximas relações geradas.', 'ok'); mods = await consulta(sb.from('liberacao_modelos').select('*').order('cliente')); pintar();
+          } catch (e) { toast(erroTexto(e), 'er'); }
+        } }));
+      }
+      sel.onchange = pintar; pintar(); cfgBox.appendChild(box); box.scrollIntoView({ behavior: 'smooth' });
+    };
+    bCons.onclick = consultar; obra.onchange = function () { limpar(res); carregarHist(); };
+    if (obra.value) await consultar(); else await carregarHist();
+  }
+
   /* ================= SESMT: PAINEL (dashboard do módulo) ================= */
   async function pgPainelSESMT(c) {
     var base = await carregarBase(true), ativos = {};
@@ -1716,6 +1897,7 @@
     }
     if (pode('sesmt.aso')) rap.appendChild(el('button', { type: 'button', class: 'rapido', onclick: function () { irPara('aso'); } }, [icone('aso', 22), el('span', { text: 'Lançar ou consultar ASO' })]));
     if (pode('sesmt.integracao')) rap.appendChild(el('button', { type: 'button', class: 'rapido', onclick: function () { irPara('integracoes'); } }, [icone('integracoes', 22), el('span', { text: 'Lançar ou consultar integrações' })]));
+    if (pode('liberacoes.ver')) rap.appendChild(el('button', { type: 'button', class: 'rapido', onclick: function () { irPara('liberacoes'); } }, [icone('liberacoes', 22), el('span', { text: 'Liberações para a portaria' })]));
     c.appendChild(el('div', { class: 'duas' }, [el('section', { class: 'card', style: 'display:grid;gap:12px;align-content:start' }, [el('h2', { text: 'Pendências do SESMT' }), pendBox]),
       el('section', { class: 'card', style: 'display:grid;gap:12px;align-content:start' }, [el('h2', { text: 'Acesso rápido' }), rap.childNodes.length ? rap : el('p', { class: 'nota', text: 'Nenhuma funcionalidade do SESMT liberada para o seu usuário. Peça ao administrador.' })])]));
     S.pintarPendDash = function () {
@@ -1924,7 +2106,7 @@
     var tipos = [], exig = [], matriz = [], libs = [], regs = [], cfgL = await consulta(sb.from('sesmt_config').select('chave,valor')), cfg = {};
     cfgL.forEach(function (x) { cfg[x.chave] = Number(x.valor); });
     var clientes = []; base.obras.forEach(function (o) { var k = o.cliente || o.nome; if (clientes.indexOf(k) < 0) clientes.push(k); }); clientes.sort();
-    var busca = el('input', { type: 'search', placeholder: 'Funcionário ou matrícula' });
+    var busca = el('input', { type: 'search', placeholder: 'Funcionário ou matrícula', value: S.intBusca || '' }); S.intBusca = null;
     var modo = selecao([['obra', 'Por funcionário e obra'], ['hist', 'Registros (histórico)']], 'obra');
     var fSt = selecao([['', 'Todas as situações'], ['PENDENTE', 'Sem integração ou vencida'], ['AGUARDANDO', 'Aguardando (realização/documento)'], ['INTEGRADO', 'Integrados'], ['VENCENDO', 'Vencendo'], ['VENCIDA', 'Vencidas'], ['SEM_INTEGRACAO', 'Sem integração'], ['AGUARDANDO_REALIZACAO', 'Aguardando realização'], ['AGUARDANDO_DOCUMENTACAO', 'Aguardando documentação']], S.intFiltro || '');
     var fEmp = selecao([['', 'Todas as empresas'], ['-', 'Sem empresa definida']].concat(emps.map(function (e) { return [e.id, e.nome_fantasia || e.razao_social]; })), '');
