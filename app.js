@@ -388,8 +388,8 @@
       if (pode('contratos.ver')) {
         var cs = await consulta(sb.from('contratos_situacao').select('alerta'));
         var venc = cs.filter(function (x) { return x.alerta === 'VENCIDO_SEM_DECISAO'; }).length, dec = cs.filter(function (x) { return x.alerta === 'DECISAO_PENDENTE' || x.alerta === 'VENCE_EM_BREVE'; }).length;
-        if (venc) l.push({ n: venc, t: 'Contratos de experiência vencidos sem decisão', tipo: 'er', amb: 'RH', pg: 'contratos', badge: 'contratos', ir: function () { S.ctAlerta = 'VENCIDO_SEM_DECISAO'; } });
-        if (dec) l.push({ n: dec, t: 'Contratos aguardando decisão ou vencendo', tipo: 'av', amb: 'RH', pg: 'contratos', ir: function () { S.ctAlerta = ''; } });
+        if (venc) l.push({ n: venc, t: 'Contratos de experiência vencidos sem decisão', tipo: 'er', amb: 'RH', pg: 'contratos', badge: 'contratos', ir: function () { S.ctGrupo = '1'; } });
+        if (dec) l.push({ n: dec, t: 'Contratos aguardando decisão ou vencendo', tipo: 'av', amb: 'RH', pg: 'contratos', ir: function () { S.ctGrupo = '2'; } });
       }
       if (pode('sesmt.aso')) {
         var as = await rpc('aso_situacoes'), base = S.cache.base, ativos = {};
@@ -1024,44 +1024,99 @@
     c.appendChild(el('div', { class: 'cab' }, [el('h1', { class: 'tit', text: 'Contratos de Trabalho' }), el('div', { class: 'acoes' }, [bImp, bNovo, bCfg])]));
     c.appendChild(el('p', { class: 'nota', text: 'Contratos de experiência. Renovação automática: ' + (cfg.auto ? 'LIGADA (' + cfg.p1 + ' + ' + cfg.p2 + ' dias)' : 'DESLIGADA (só o 1º período: ' + cfg.p1 + ' dias)') +
       '. O sistema controla prazos e alertas; a decisão de prorrogar, efetivar ou encerrar é sempre registrada pelo RH.' }));
+    var fGrupo = selecao([['', 'Todas as situações'], ['1', 'Pendências vencidas'], ['2', 'Decisões aguardando o RH'], ['3', 'Aguardando outros setores'], ['5', 'Em experiência, em dia'], ['4', 'Resolvidas']], S.ctGrupo || '');
+    var emps = base.empresas || [], fEmp = selecao([['', 'Todas as empresas'], ['-', 'Sem empresa definida']].concat(emps.map(function (e) { return [e.id, e.nome_fantasia || e.razao_social]; })), '');
+    var fObra = selecao([['', 'Todas as obras']].concat(base.obras.map(function (o) { return [o.id, nomeObra(o)]; })), '');
+    var resps = []; base.obras.forEach(function (o) { if (o.responsavel && resps.indexOf(o.responsavel) < 0) resps.push(o.responsavel); }); resps.sort();
+    var fResp = selecao([['', 'Todos os responsáveis']].concat(resps.map(function (r) { return [r, r]; })), '');
     c.appendChild(kpis); c.appendChild(painel);
-    c.appendChild(el('div', { class: 'filtros' }, [el('label', { style: 'flex:1;min-width:220px' }, ['Pesquisar', busca]), el('label', {}, ['Alerta', fAlerta]), el('label', {}, ['Situação', fSit])]));
+    c.appendChild(el('div', { class: 'filtros' }, [el('label', { style: 'flex:1;min-width:200px' }, ['Pesquisar', busca]), el('label', {}, ['Prioridade', fGrupo]), el('label', {}, ['Situação do contrato', fSit]),
+      el('label', {}, ['Empresa de vínculo', fEmp]), el('label', {}, ['Obra', fObra]), el('label', {}, ['Responsável da obra', fResp])]));
     c.appendChild(el('section', { class: 'card' }, [tabela]));
-    var lista = [];
+    var lista = [], mapaF = {}, mapaO = {}, mapaE = {};
+    base.funcionarios.forEach(function (f) { mapaF[f.id] = f; }); base.obras.forEach(function (o) { mapaO[o.id] = o; }); emps.forEach(function (e) { mapaE[e.id] = e; });
+    var GRUPOS = { 1: ['Pendências vencidas que exigem decisão', 'er'], 2: ['Decisões aguardando o RH (prazo próximo)', 'av'], 3: ['Aguardando providência de outros setores', 'bl'], 5: ['Em experiência, em dia', 'ne'], 4: ['Situações resolvidas', 'ok'] };
+    var ORDEM_G = [1, 2, 3, 5, 4];
+    // Prioridade calculada a cada carga a partir dos dados reais de cada módulo (contrato, fichas, ASO, integrações): nada é marcado à mão.
     async function carregar() {
-      lista = await consulta(sb.from('contratos_situacao').select('*').order('proximo_vencimento', { ascending: true, nullsFirst: false }));
+      var hojeI = hojeISO();
+      var r = await Promise.all([
+        consulta(sb.from('contratos_situacao').select('*')),
+        (pode('fichas.gerir') || pode('fichas.emitir')) ? consulta(sb.from('fichas_avaliacao').select('id,contrato_id,funcionario_id,situacao,emitida_em')).catch(function () { return []; }) : [],
+        (pode('aso.situacao') || pode('sesmt.aso')) ? rpc('aso_situacoes').catch(function () { return []; }) : [],
+        (pode('integracao.situacao') || pode('sesmt.integracao')) ? rpc('liberacoes_obra', { p_funcionario: null }).catch(function () { return []; }) : [],
+        pode('efetivo.ver') ? consulta(sb.from('registros_diarios').select('funcionario_id,obra_id,data').gte('data', new Date(Date.now() - 45 * 864e5).toISOString().slice(0, 10)).is('excluido_em', null).order('data', { ascending: false })).catch(function () { return []; }) : []
+      ]);
+      var asoM = {}, libM = {}, fichM = {}, obraM = {};
+      r[2].forEach(function (a) { asoM[a.funcionario_id] = a; });
+      r[3].forEach(function (l) { if (!l.liberado) (libM[l.funcionario_id] = libM[l.funcionario_id] || []).push(l); });
+      r[1].forEach(function (f) { if (f.contrato_id) (fichM[f.contrato_id] = fichM[f.contrato_id] || []).push(f); });
+      r[4].forEach(function (g) { if (g.obra_id && !obraM[g.funcionario_id]) obraM[g.funcionario_id] = g.obra_id; });
+      lista = r[0].map(function (x) {
+        var f = mapaF[x.funcionario_id] || {}, aberto = ['EM_EXPERIENCIA', 'PRORROGADO', 'PENDENTE_DECISAO'].indexOf(x.situacao) >= 0;
+        var vfin = x.vencimento_final || x.vencimento2 || x.vencimento1, prazo = x.proximo_vencimento || vfin, rh = [], outros = [], g;
+        if (x.alerta === 'VENCIDO_SEM_DECISAO') rh.push({ t: 'Contrato vencido sem decisão (venceu ' + dataBR(vfin) + ')', tipo: 'er' });
+        else if (x.alerta === 'DECISAO_PENDENTE') rh.push({ t: prazo && prazo < hojeI ? 'Decisão pendente com prazo vencido (' + dataBR(prazo) + ')' : 'Decisão pendente: efetivar, prorrogar ou encerrar' + (prazo ? ' até ' + dataBR(prazo) : ''), tipo: prazo && prazo < hojeI ? 'er' : 'av' });
+        else if (x.alerta === 'VENCE_EM_BREVE') rh.push({ t: (x.vencimento2 && hojeI > x.vencimento1 ? 'Prorrogação vence em ' : '1º período vence em ') + dataBR(prazo) + ': decidir', tipo: 'av' });
+        if (aberto && f.situacao && f.situacao !== 'ativo') rh.push({ t: 'Funcionário desligado com contrato aberto: registrar o encerramento', tipo: 'av' });
+        (fichM[x.id] || []).forEach(function (fi) {
+          if (['EMITIDA', 'PENDENTE_PREENCHIMENTO', 'AGUARDANDO_DEVOLUCAO'].indexOf(fi.situacao) >= 0) outros.push({ t: 'Avaliação aguardando devolução da obra', setor: 'Obra/gestor' });
+          else if (fi.situacao === 'RECEBIDA') outros.push({ t: 'Avaliação recebida: concluir a ficha', setor: 'RH (fichas)' });
+        });
+        if (f.situacao === 'ativo') {
+          var a = asoM[x.funcionario_id]; if (a && ['VENCIDO', 'SEM_ASO', 'PENDENTE'].indexOf(a.status) >= 0) outros.push({ t: 'ASO: ' + (ROT_ASO_ST[a.status] || [a.status])[0], setor: 'SESMT' });
+          (libM[x.funcionario_id] || []).forEach(function (l) { if (l.integracao !== 'INTEGRADO' && l.integracao !== 'VENCENDO') outros.push({ t: 'Integração pendente na obra ' + ((mapaO[l.obra_id] || {}).nome || ''), setor: 'SESMT' }); });
+        }
+        if (rh.some(function (p) { return p.tipo === 'er'; })) g = 1;
+        else if (rh.length) g = 2;
+        else if (aberto && outros.length) g = 3;
+        else if (aberto) g = 5;
+        else g = 4;
+        var obraId = f.obra_prevista_id || obraM[x.funcionario_id] || null;
+        return Object.assign({}, x, { grupo: g, prazo: prazo, pendRH: rh, pendOutros: outros, empresa_id: f.empresa_id || null, obra_id: obraId, responsavel: obraId && mapaO[obraId] ? mapaO[obraId].responsavel : null });
+      }).sort(function (a, b) { var d = ORDEM_G.indexOf(a.grupo) - ORDEM_G.indexOf(b.grupo); if (d) return d;
+        var pa = a.prazo || '9999', pb = b.prazo || '9999'; if (a.grupo === 4) return (b.decisao_em || b.vencimento_final || '').localeCompare(a.decisao_em || a.vencimento_final || ''); return pa.localeCompare(pb) || a.funcionario_nome.localeCompare(b.funcionario_nome); });
       limpar(kpis);
-      [['VENCIDO_SEM_DECISAO', 'color:var(--er)'], ['VENCE_EM_BREVE', 'color:var(--av)'], ['DECISAO_PENDENTE', 'color:var(--av)'], ['EM_DIA', 'color:var(--azul)'], ['CONCLUIDO', '']].forEach(function (k) {
-        var n = lista.filter(function (x) { return x.alerta === k[0]; }).length;
-        var card = el('button', { type: 'button', class: 'card kpi', style: 'text-align:left;cursor:pointer;border:0', onclick: function () { fAlerta.value = k[0]; S.ctAlerta = k[0]; pintar(); } },
-          [el('small', { text: ROT_ALERTA[k[0]][0] }), el('b', { text: n, style: k[1] })]);
-        kpis.appendChild(card);
+      [[1, 'Pendências vencidas', 'color:var(--er)'], [2, 'Decisões aguardando o RH', 'color:var(--av)'], [3, 'Aguardando outros setores', 'color:var(--bl)'], [5, 'Em experiência, em dia', ''], [4, 'Resolvidas', 'color:var(--ok)']].forEach(function (k) {
+        kpis.appendChild(el('button', { type: 'button', class: 'card kpi', onclick: function () { fGrupo.value = String(k[0]); S.ctGrupo = fGrupo.value; pintar(); } }, [el('small', { text: k[1] }), el('b', { text: String(lista.filter(function (x) { return x.grupo === k[0]; }).length), style: k[2] })]));
       });
-      pintar();
+      pintar(); if (typeof atualizarPendencias === 'function') atualizarPendencias();
     }
+    S.recarregarContratos = function () { carregar().catch(function () { /* mantém a tela */ }); };
     function pintar() {
-      var t = chave(busca.value), tb = el('tbody'), n = 0;
+      var t = chave(busca.value), tb = el('tbody'), n = 0, gAtual = null;
       lista.forEach(function (x) {
-        if (fAlerta.value && x.alerta !== fAlerta.value) return;
+        if (fGrupo.value && String(x.grupo) !== fGrupo.value) return;
         if (fSit.value && x.situacao !== fSit.value) return;
+        if (fEmp.value === '-' && x.empresa_id) return; if (fEmp.value && fEmp.value !== '-' && x.empresa_id !== fEmp.value) return;
+        if (fObra.value && x.obra_id !== fObra.value) return;
+        if (fResp.value && x.responsavel !== fResp.value) return;
         if (t && chave(x.funcionario_nome + ' ' + (x.matricula || '')).indexOf(t) < 0) return;
         n++;
-        var al = ROT_ALERTA[x.alerta] || [x.alerta, 'ne'];
-        tb.appendChild(el('tr', {}, [
-          el('td', {}, [el('b', { text: x.funcionario_nome }), el('br'), el('small', { text: (x.matricula || 's/ matrícula') + (x.funcionario_situacao !== 'ativo' ? ' · DESLIGADO' : '') + (x.departamento ? ' · ' + x.departamento : '') })]),
+        if (x.grupo !== gAtual) { gAtual = x.grupo; var gr = GRUPOS[x.grupo];
+          tb.appendChild(el('tr', {}, [el('td', { colspan: '7', style: 'background:var(--card2);padding:10px 12px;font-weight:700;font-size:13px;letter-spacing:.02em' }, [el('span', { class: 'selo ' + gr[1], text: gr[0] })])])); }
+        var cor = { 1: 'var(--er)', 2: '#B7791F', 3: 'var(--bl)', 5: 'transparent', 4: 'transparent' }[x.grupo];
+        var pend = el('div', { style: 'display:grid;gap:4px' });
+        x.pendRH.forEach(function (p) { pend.appendChild(el('span', { class: 'selo ' + p.tipo, style: 'white-space:normal', text: 'RH · ' + p.t })); });
+        x.pendOutros.forEach(function (p) { pend.appendChild(el('span', { class: 'selo ' + (x.grupo === 4 ? 'ne' : 'bl'), style: 'white-space:normal', text: p.setor + ' · ' + p.t })); });
+        if (!x.pendRH.length && !x.pendOutros.length) pend.appendChild(el('span', { class: 'nota', text: x.grupo === 4 ? 'Decisão registrada' + (x.decisao_por_nome ? ' por ' + x.decisao_por_nome : '') : 'Sem pendências' }));
+        var o = x.obra_id ? mapaO[x.obra_id] : null, e = x.empresa_id ? mapaE[x.empresa_id] : null;
+        tb.appendChild(el('tr', { style: 'box-shadow:inset 4px 0 0 ' + cor + (x.grupo === 1 ? ';background:color-mix(in srgb,var(--erbg) 45%,transparent)' : '') }, [
+          el('td', {}, [el('b', { text: x.funcionario_nome }), el('br'), el('small', { class: 'nota', text: (x.matricula || 's/ matrícula') + (x.funcionario_situacao !== 'ativo' ? ' · DESLIGADO' : '') + (e ? ' · ' + (e.nome_fantasia || e.razao_social) : '') })]),
+          el('td', {}, [el('span', { text: o ? nomeObra(o) : '—' }), o && o.responsavel ? el('small', { class: 'nota', style: 'display:block', text: 'Resp.: ' + o.responsavel }) : null]),
           el('td', { text: dataBR(x.admissao) }),
-          el('td', { text: dataBR(x.vencimento1) + ' (' + x.periodo1_dias + 'd)' }),
-          el('td', { text: x.vencimento2 ? dataBR(x.vencimento2) + ' (+' + x.periodo2_dias + 'd)' : '—' }),
-          el('td', {}, [el('span', { class: 'selo ' + (x.situacao === 'PENDENTE_DECISAO' ? 'av' : x.situacao === 'EFETIVADO' ? 'ok' : 'ne'), text: ROT_SIT_CONTRATO[x.situacao] || x.situacao })]),
-          el('td', {}, [el('span', { class: 'selo ' + al[1], text: al[0] }), x.proximo_vencimento && x.alerta !== 'CONCLUIDO' ? el('small', { text: ' ' + dataBR(x.proximo_vencimento), style: 'display:block' }) : null]),
-          el('td', {}, [el('button', { type: 'button', class: 'btn sec min', text: 'Abrir', onclick: function () { detalhe(x.id).catch(function (e) { toast(erroTexto(e), 'er'); }); } })])
+          el('td', { text: dataBR(x.vencimento1) + (x.vencimento2 ? ' / ' + dataBR(x.vencimento2) : '') }),
+          el('td', {}, [el('span', { class: 'selo ' + (x.situacao === 'PENDENTE_DECISAO' ? 'av' : x.situacao === 'EFETIVADO' ? 'ok' : 'ne'), text: ROT_SIT_CONTRATO[x.situacao] || x.situacao }),
+            x.grupo !== 4 && x.prazo ? el('small', { class: 'nota', style: 'display:block;margin-top:4px', text: 'Prazo: ' + dataBR(x.prazo) }) : null]),
+          el('td', { style: 'min-width:240px' }, [pend]),
+          el('td', {}, [el('button', { type: 'button', class: 'btn sec min', text: 'Abrir', onclick: function () { detalhe(x.id).catch(function (e2) { toast(erroTexto(e2), 'er'); }); } })])
         ]));
       });
       limpar(tabela);
-      tabela.appendChild(el('p', { class: 'nota', text: n + ' contrato(s)', style: 'margin-bottom:8px' }));
-      if (n) tabela.appendChild(el('table', {}, [el('thead', {}, [el('tr', {}, ['Funcionário', 'Admissão', '1º vencimento', 'Prorrogação', 'Situação', 'Alerta', ''].map(function (h) { return el('th', { text: h }); }))]), tb]));
+      tabela.appendChild(el('p', { class: 'nota', text: n + ' contrato(s) · ordem: vencidos → prazo próximo → outros setores → em dia → resolvidos (dentro de cada grupo, o prazo mais urgente primeiro)', style: 'margin-bottom:8px' }));
+      if (n) tabela.appendChild(el('table', {}, [el('thead', {}, [el('tr', {}, ['Funcionário', 'Obra', 'Admissão', 'Vencimentos', 'Contrato', 'Pendências', ''].map(function (h) { return el('th', { text: h }); }))]), tb]));
     }
-    busca.oninput = pintar; fAlerta.onchange = function () { S.ctAlerta = fAlerta.value; pintar(); }; fSit.onchange = pintar;
+    busca.oninput = pintar; fGrupo.onchange = function () { S.ctGrupo = fGrupo.value; pintar(); }; fSit.onchange = pintar; fEmp.onchange = pintar; fObra.onchange = pintar; fResp.onchange = pintar;
 
     async function detalhe(id) {
       var x = (await consulta(sb.from('contratos_situacao').select('*').eq('id', id)))[0];
