@@ -157,18 +157,21 @@
     if (/[?&]modulo=rh/.test(q)) return { amb: 'RH', pg: '' };
     return { amb: null, pg: partes[0] || '' };
   }
-  function temSESMT() { return !!S.usuario && (S.usuario.perfil === 'ADM' || S.perms.some(function (p) { return /^sesmt\./.test(p); })); }
+  // Acesso aos módulos vem do banco (minhas_permissoes já aplica a porta do módulo): 'rh.acessar' e 'sesmt.ver'
+  function temSESMT() { return !!S.usuario && pode('sesmt.ver'); }
+  function temRH() { return !!S.usuario && pode('rh.acessar'); }
   function semAutorizacao(amb) {
     $('acesso').hidden = true; $('app').hidden = true; $('ambientes').hidden = true; $('negado').hidden = false;
     $('negMod').textContent = amb === 'SESMT' ? 'SESMT — Segurança do trabalho' : 'RH';
     $('negUsuario').textContent = S.usuario ? S.usuario.nome + ' · ' + S.usuario.perfilNome : '';
-    var temRH = PAGINAS_RH.some(function (p) { return !p[2] || pode(p[2]); });
-    $('negRH').hidden = amb === 'RH' || !temRH;
+    $('negRH').hidden = amb === 'RH' || !temRH();
+    $('negSESMT').hidden = amb === 'SESMT' || !temSESMT();
   }
   $('negRH').onclick = function () { try { history.replaceState(null, '', location.pathname + '#rh'); } catch (e) { /* ignora */ } entrarNoApp('RH'); };
+  $('negSESMT').onclick = function () { try { history.replaceState(null, '', location.pathname + '#sesmt'); } catch (e) { /* ignora */ } entrarNoApp('SESMT'); };
   window.addEventListener('hashchange', function () {
     if (!S.usuario) { pintarModuloLogin(); return; }
-    var a = rotaAlvo(); if (a.amb && a.amb !== S.ambiente) { if (a.amb === 'SESMT' && !temSESMT()) semAutorizacao('SESMT'); else entrarNoApp(a.amb); }
+    var a = rotaAlvo(); if (a.amb && a.amb !== S.ambiente) entrarNoApp(a.amb);
   });
   function pintarModuloLogin() { var a = rotaAlvo(); $('lgModulo').hidden = a.amb !== 'SESMT'; }
   function telaAcesso(qual, msg) {
@@ -260,9 +263,11 @@
     }
     tocarSessao();
     var alvo = rotaAlvo();
-    if (alvo.amb === 'SESMT') { if (temSESMT()) entrarNoApp('SESMT'); else semAutorizacao('SESMT'); return; }   // entrada direta do SESMT: nunca cai no RH sozinho
-    if (alvo.amb === 'RH') { entrarNoApp('RH'); return; }
-    if (temSESMT()) mostrarAmbientes(); else entrarNoApp('RH');
+    if (alvo.amb) { entrarNoApp(alvo.amb); return; }   // entrada direta (RH ou SESMT): só confere a permissão, nunca troca de módulo sozinho
+    if (temSESMT() && temRH()) mostrarAmbientes();        // os dois: escolhe
+    else if (temSESMT()) entrarNoApp('SESMT');            // só SESMT (ex.: Técnico de Segurança): direto ao painel do SESMT
+    else if (temRH()) entrarNoApp('RH');
+    else semAutorizacao('RH');
   }
   function mostrarAmbientes() {
     $('acesso').hidden = true; $('app').hidden = true; $('negado').hidden = true; $('ambientes').hidden = false;
@@ -299,20 +304,21 @@
     ['config', 'Configurações', null, pgConfig]
   ];
   var PAGINAS_SESMT = [
+    ['painel', 'Painel SESMT', 'sesmt.ver', pgPainelSESMT],
     ['aso', 'ASO', 'sesmt.aso', pgASO],
     ['integracoes', 'Integrações', 'sesmt.integracao', pgIntegracoes],
     ['config', 'Configurações', null, pgConfig]
   ];
-  function paginasPermitidas() { return (S.ambiente === 'SESMT' ? PAGINAS_SESMT : PAGINAS_RH).filter(function (p) { return !p[2] || pode(p[2]); }); }
+  function paginasPermitidas() { return (S.ambiente === 'SESMT' ? (temSESMT() ? PAGINAS_SESMT : []) : (temRH() ? PAGINAS_RH : [])).filter(function (p) { return !p[2] || pode(p[2]); }); }
   function entrarNoApp(amb) {
-    if (amb === 'SESMT' && !temSESMT()) { semAutorizacao('SESMT'); return; }   // também protege a troca pela barra de endereço
+    if ((amb === 'SESMT' && !temSESMT()) || (amb === 'RH' && !temRH())) { semAutorizacao(amb); return; }   // também protege a troca pela barra de endereço
     S.ambiente = amb;
     $('acesso').hidden = true; $('ambientes').hidden = true; $('negado').hidden = true; $('app').hidden = false;
     $('topoNome').textContent = S.usuario.nome; $('topoPerfil').textContent = S.usuario.perfilNome; $('versao').textContent = 'versão ' + CFG.versao;
     $('topoIni').textContent = String(S.usuario.nome || '?').split(/\s+/).slice(0, 2).map(function (w) { return w.charAt(0); }).join('').toUpperCase();
     document.body.classList.toggle('sesmt', amb === 'SESMT'); $('migArea').textContent = amb === 'SESMT' ? 'SESMT · Segurança do trabalho' : 'RH · Recursos humanos';
     document.querySelectorAll('#ambTroca button').forEach(function (b) { b.setAttribute('aria-pressed', b.getAttribute('data-amb') === amb ? 'true' : 'false'); });
-    $('ambTroca').hidden = !(S.usuario.perfil === 'ADM' || S.perms.some(function (p) { return /^sesmt\./.test(p); }));
+    $('ambTroca').hidden = !(temRH() && temSESMT());
     atualizarConexao(); atualizarSeloFila(); ligarTempoReal();
     var p = paginasPermitidas(); montarMenu(p);
     if (amb === 'SESMT' && p.length <= 1) return pgSESMT();
@@ -333,11 +339,12 @@
     usuarios: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
     config: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
     aso: '<path d="M12 21s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.6-7 10-7 10z"/>',
+    painel: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
     integracoes: '<path d="M12 3l8 4v5c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V7z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>'
   };
   var GRUPO = { inicio: 'Operação', efetivo: 'Operação', transferencias: 'Operação', funcionarios: 'Cadastros', obras: 'Cadastros', empresas: 'Cadastros',
-    contratos: 'Recursos humanos', fichas: 'Recursos humanos', relatorios: 'Recursos humanos', usuarios: 'Sistema', config: 'Sistema', aso: 'Saúde e segurança', integracoes: 'Saúde e segurança' };
-  var ORDEM_GRUPOS = ['Operação', 'Cadastros', 'Recursos humanos', 'Saúde e segurança', 'Sistema'];
+    contratos: 'Recursos humanos', fichas: 'Recursos humanos', relatorios: 'Recursos humanos', usuarios: 'Sistema', config: 'Sistema', aso: 'Saúde e segurança', integracoes: 'Saúde e segurança', painel: 'Acompanhamento' };
+  var ORDEM_GRUPOS = ['Acompanhamento', 'Operação', 'Cadastros', 'Recursos humanos', 'Saúde e segurança', 'Sistema'];
   function icone(id, tam) { var sp = document.createElement('span'); sp.style.display = 'inline-flex'; sp.setAttribute('aria-hidden', 'true');
     sp.innerHTML = '<svg width="' + (tam || 18) + '" height="' + (tam || 18) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + (ICO[id] || ICO.inicio) + '</svg>'; return sp; }
   function montarMenu(paginas) {
@@ -1547,8 +1554,8 @@
     var todasPerms = (await consulta(sb.from('permissoes').select('codigo,modulo,descricao').order('codigo'))).filter(function (p) { return !/^equipes\./.test(p.codigo); });
     var ppTodas = await consulta(sb.from('perfil_permissoes').select('perfil_codigo,permissao_codigo'));
     function padraoPerfil(perfil, cod) { return ppTodas.some(function (x) { return x.perfil_codigo === perfil && x.permissao_codigo === cod; }); }
-    var AREAS = [['dashboard', 'Início (painel)'], ['efetivo', 'Efetivo diário'], ['funcionarios', 'Funcionários'], ['obras', 'Obras'], ['empresas', 'Empresas'], ['contratos', 'Contratos de trabalho'],
-      ['fichas', 'Fichas de avaliação'], ['transferencias', 'Transferências'], ['relatorios', 'Relatórios'], ['sesmt', 'SESMT'], ['aso', 'ASO (situação, sem dados médicos)'], ['integracao', 'Integrações (situação por obra)'], ['usuarios', 'Usuários e acessos'], ['auditoria', 'Auditoria'], ['config', 'Configurações e backup']];
+    var AREAS = [['rh', 'Módulo RH (entrada)'], ['dashboard', 'Início (painel)'], ['efetivo', 'Efetivo diário'], ['funcionarios', 'Funcionários'], ['obras', 'Obras'], ['empresas', 'Empresas'], ['contratos', 'Contratos de trabalho'],
+      ['fichas', 'Fichas de avaliação'], ['transferencias', 'Transferências'], ['relatorios', 'Relatórios'], ['sesmt', 'Módulo SESMT (entrada e funcionalidades)'], ['aso', 'ASO (situação, sem dados médicos)'], ['integracao', 'Integrações (situação por obra)'], ['usuarios', 'Usuários e acessos'], ['auditoria', 'Auditoria'], ['config', 'Configurações e backup']];
     var tabela = el('div', { class: 'tw' }), form = el('div', { class: 'card', hidden: true }), codigoBox = el('div');
     var novo = el('button', { type: 'button', class: 'btn', text: 'Novo usuário' });
     limpar(c);
@@ -1581,6 +1588,8 @@
             chk.onchange = function () {
               var mod = p.codigo.split('.')[0];
               if (chk.checked && flags[mod + '.ver'] && !flags[mod + '.ver'].checked) { flags[mod + '.ver'].checked = true; flags[mod + '.ver'].onchange(); }
+              var porta = p.modulo === 'RH' ? 'rh.acessar' : p.modulo === 'SESMT' ? 'sesmt.ver' : null;   // ação de um módulo exige a entrada do módulo
+              if (chk.checked && porta && porta !== p.codigo && flags[porta] && !flags[porta].checked) { flags[porta].checked = true; flags[porta].onchange(); }
               if (!chk.checked && /\.ver$/.test(p.codigo)) Object.keys(flags).forEach(function (k) { if (k !== p.codigo && k.split('.')[0] === mod && flags[k].checked) { flags[k].checked = false; flags[k].onchange(); } });
               marca();
             };
@@ -1673,6 +1682,52 @@
   }
 
   /* ================= SESMT (etapa 5) ================= */
+  /* ================= SESMT: PAINEL (dashboard do módulo) ================= */
+  async function pgPainelSESMT(c) {
+    var base = await carregarBase(true), ativos = {};
+    base.funcionarios.forEach(function (f) { if (f.situacao === 'ativo') ativos[f.id] = 1; });
+    var kAso = el('div', { class: 'kpis' }), kInt = el('div', { class: 'kpis' }), pendBox = el('div', { style: 'display:grid;gap:10px' }), rap = el('div', { class: 'rapidos' });
+    limpar(c);
+    c.appendChild(el('div', { class: 'cab' }, [el('div', {}, [el('span', { class: 'selo', style: 'background:var(--okbg);color:var(--sesmt2,#0B5E53);margin-bottom:8px', text: 'SEGURANÇA DO TRABALHO' }),
+      el('h1', { class: 'tit', text: 'Painel SESMT' }), el('p', { class: 'nota', style: 'font-size:15px;margin-top:4px', text: 'ASO, integrações e liberações por obra dos funcionários ativos, com o mesmo cadastro do RH.' })])]));
+    function kpi(box, t, n, cor, ir) { box.appendChild(el('button', { type: 'button', class: 'card kpi', onclick: ir }, [el('small', { text: t }), el('b', { text: String(n), style: cor || '' })])); }
+    if (pode('sesmt.aso') || pode('aso.situacao')) {
+      c.appendChild(el('h2', { text: 'ASO' })); c.appendChild(kAso);
+      try {
+        var as = (await rpc('aso_situacoes')).filter(function (x) { return ativos[x.funcionario_id]; }), ct = {};
+        as.forEach(function (x) { ct[x.status] = (ct[x.status] || 0) + 1; });
+        var irA = function (f) { return function () { if (!pode('sesmt.aso')) return; S.asoFiltro = f; irPara('aso'); }; };
+        kpi(kAso, 'Válidos', ct.VALIDO || 0, 'color:var(--ok)', irA('VALIDO')); kpi(kAso, 'Vencem em breve', ct.VENCENDO || 0, 'color:var(--av)', irA('VENCENDO'));
+        kpi(kAso, 'Vencidos', ct.VENCIDO || 0, 'color:var(--er)', irA('VENCIDO')); kpi(kAso, 'Pendentes de atualização', ct.PENDENTE || 0, 'color:var(--av)', irA('PENDENTE')); kpi(kAso, 'Sem ASO (ativos)', ct.SEM_ASO || 0, '', irA('SEM_ASO'));
+      } catch (e) { kAso.appendChild(el('p', { class: 'msg er', text: erroTexto(e) })); }
+    }
+    if (pode('sesmt.integracao') || pode('integracao.situacao')) {
+      c.appendChild(el('h2', { text: 'Integrações e liberações por obra' })); c.appendChild(kInt);
+      try {
+        var r = await Promise.all([rpc('integracao_matriz', { p_funcionario: null }), rpc('liberacoes_obra', { p_funcionario: null })]), ci = {};
+        r[0].forEach(function (m) { ci[m.status] = (ci[m.status] || 0) + 1; });
+        var lib = r[1].filter(function (l) { return l.liberado; }).length;
+        var irI = function (f) { return function () { if (!pode('sesmt.integracao')) return; S.intFiltro = f; irPara('integracoes'); }; };
+        kpi(kInt, 'Funcionário × obra liberados', lib + ' de ' + r[1].length, 'color:var(--ok)', irI(''));
+        kpi(kInt, 'Sem integração', ci.SEM_INTEGRACAO || 0, 'color:var(--er)', irI('SEM_INTEGRACAO')); kpi(kInt, 'Vencidas', ci.VENCIDA || 0, 'color:var(--er)', irI('VENCIDA'));
+        kpi(kInt, 'Vencendo', ci.VENCENDO || 0, 'color:var(--av)', irI('VENCENDO')); kpi(kInt, 'Aguardando realização', ci.AGUARDANDO_REALIZACAO || 0, 'color:var(--bl)', irI('AGUARDANDO_REALIZACAO'));
+        kpi(kInt, 'Aguardando documentação', ci.AGUARDANDO_DOCUMENTACAO || 0, 'color:var(--av)', irI('AGUARDANDO_DOCUMENTACAO'));
+      } catch (e) { kInt.appendChild(el('p', { class: 'msg er', text: erroTexto(e) })); }
+    }
+    if (pode('sesmt.aso')) rap.appendChild(el('button', { type: 'button', class: 'rapido', onclick: function () { irPara('aso'); } }, [icone('aso', 22), el('span', { text: 'Lançar ou consultar ASO' })]));
+    if (pode('sesmt.integracao')) rap.appendChild(el('button', { type: 'button', class: 'rapido', onclick: function () { irPara('integracoes'); } }, [icone('integracoes', 22), el('span', { text: 'Lançar ou consultar integrações' })]));
+    c.appendChild(el('div', { class: 'duas' }, [el('section', { class: 'card', style: 'display:grid;gap:12px;align-content:start' }, [el('h2', { text: 'Pendências do SESMT' }), pendBox]),
+      el('section', { class: 'card', style: 'display:grid;gap:12px;align-content:start' }, [el('h2', { text: 'Acesso rápido' }), rap.childNodes.length ? rap : el('p', { class: 'nota', text: 'Nenhuma funcionalidade do SESMT liberada para o seu usuário. Peça ao administrador.' })])]));
+    S.pintarPendDash = function () {
+      if (!document.body.contains(pendBox)) { S.pintarPendDash = null; return; }
+      limpar(pendBox);
+      var l = (S.pend || []).filter(function (p) { return p.amb === 'SESMT'; });
+      if (!l.length) { pendBox.appendChild(el('p', { class: 'msg ok', text: 'Nenhuma pendência para o seu acesso.' })); return; }
+      l.forEach(function (p) { pendBox.appendChild(el('button', { type: 'button', class: 'pend ' + p.tipo, onclick: function () { irPendencia(p); } }, [el('b', { text: String(p.n) }), el('span', { text: p.t })])); });
+    };
+    S.pintarPendDash();
+  }
+
   /* ================= SESMT: ASO (dados médicos só para sesmt.aso — conferido no banco e no Storage) ================= */
   var ROT_ASO_TIPO = { ADMISSIONAL: 'Admissional', PERIODICO: 'Periódico', RETORNO_TRABALHO: 'Retorno ao trabalho', MUDANCA_RISCOS: 'Mudança de riscos ocupacionais', DEMISSIONAL: 'Demissional' };
   var ROT_ASO_ST = { VALIDO: ['Válido', 'ok'], VENCENDO: ['Vence em breve', 'av'], VENCIDO: ['Vencido', 'er'], PENDENTE: ['Pendente de atualização', 'av'], SEM_ASO: ['Sem ASO', 'ne'], SEM_VALIDADE: ['Sem validade (demissional)', 'ne'], CANCELADO: ['Cancelado', 'ne'] };
