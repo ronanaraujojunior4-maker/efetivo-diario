@@ -265,6 +265,7 @@
     ['efetivo', 'Efetivo Diário', 'efetivo.ver', pgEfetivo],
     ['funcionarios', 'Funcionários', 'funcionarios.ver', pgFuncionarios],
     ['obras', 'Obras', 'obras.ver', pgObras],
+    ['empresas', 'Empresas', 'empresas.gerir', pgEmpresas],
     ['contratos', 'Contratos de Trabalho', 'contratos.ver', pgContratos],
     ['fichas', 'Fichas de Avaliação', 'fichas.emitir', pgFichas],
     ['transferencias', 'Transferências', 'transferencias.ver', pgTransferencias],
@@ -272,7 +273,7 @@
     ['usuarios', 'Usuários e acessos', 'usuarios.gerenciar', pgUsuarios],
     ['config', 'Configurações', null, pgConfig]
   ];
-  function paginasPermitidas() { return PAGINAS_RH.filter(function (p) { return (!p[2] || pode(p[2])) && (p[0] !== 'contratos' || S.usuario.perfil === 'ADM'); }); }
+  function paginasPermitidas() { return PAGINAS_RH.filter(function (p) { return (!p[2] || pode(p[2])) && true; }); }
   function entrarNoApp(amb) {
     S.ambiente = amb;
     $('acesso').hidden = true; $('ambientes').hidden = true; $('app').hidden = false;
@@ -337,11 +338,12 @@
     if (!forcar && S.cache.base && Date.now() - S.cache.base.em < 30000) return S.cache.base;
     try {
       var r = await Promise.all([
-        consulta(sb.from('funcionarios').select('id,matricula,nome,funcao_texto,profissao_id,admissao,situacao,pendencias,cpf,desligado_em,desligamento_motivo,desligamento_registrado_por_nome,desligamento_registrado_em').order('nome')),
+        consulta(sb.from('funcionarios').select('id,matricula,nome,funcao_texto,profissao_id,admissao,situacao,pendencias,cpf,rg,rg_orgao,rg_uf,empresa_id,desligado_em,desligamento_motivo,desligamento_registrado_por_nome,desligamento_registrado_em').order('nome')),
+        consulta(sb.from('empresas').select('id,razao_social,nome_fantasia,cnpj,ativa').order('razao_social')),
         consulta(sb.from('obras').select('id,codigo,nome,responsavel,situacao').order('nome')),
         consulta(sb.from('equipes').select('id,nome,obra_id,situacao').order('nome'))
       ]);
-      S.cache.base = { funcionarios: r[0], obras: r[1], equipes: r[2], em: Date.now() };
+      S.cache.base = { funcionarios: r[0], empresas: r[1], obras: r[2], equipes: r[3], em: Date.now() };
       guardar('base', S.cache.base);
     } catch (e) {
       if (!falhaRede(e)) throw e;
@@ -588,11 +590,15 @@
     var profs = await consulta(sb.from('profissoes').select('id,nome').order('nome'));
     var busca = el('input', { type: 'search', placeholder: 'Pesquisar por nome, matrícula ou função' });
     var filtro = selecao([['ativo', 'Ativos'], ['desligado', 'Desligados'], ['', 'Todos']], 'ativo');
+    var podeVinculo = pode('funcionarios.vinculo'), emps = base.empresas || [], mapaE = {};
+    emps.forEach(function (e) { mapaE[e.id] = e; });
+    function nomeEmp(id) { var e = mapaE[id]; return e ? (e.nome_fantasia || e.razao_social) + (e.ativa ? '' : ' (inativa)') : ''; }
+    var fEmp = selecao([['', 'Todas as empresas'], ['-', 'Sem empresa definida']].concat(emps.map(function (e) { return [e.id, nomeEmp(e.id)]; })), '');
     var form = el('div', { class: 'card', hidden: true }), tabela = el('div', { class: 'tw' }), hist = el('div');
     var novo = el('button', { type: 'button', class: 'btn', text: 'Adicionar funcionário' }); novo.hidden = !podeEditar;
     limpar(c);
     c.appendChild(el('div', { class: 'cab' }, [el('h1', { class: 'tit', text: 'Funcionários' }), novo]));
-    c.appendChild(el('div', { class: 'filtros' }, [el('label', { style: 'flex:1;min-width:240px' }, ['Pesquisar', busca]), el('label', {}, ['Situação', filtro])]));
+    c.appendChild(el('div', { class: 'filtros' }, [el('label', { style: 'flex:1;min-width:240px' }, ['Pesquisar', busca]), el('label', {}, ['Situação', filtro]), el('label', {}, ['Empresa de vínculo', fEmp])]));
     c.appendChild(form); c.appendChild(hist);
     c.appendChild(el('section', { class: 'card' }, [tabela]));
     var dl = el('datalist', { id: 'dlProf' }); profs.forEach(function (p) { dl.appendChild(el('option', { value: p.nome })); }); c.appendChild(dl);
@@ -602,10 +608,21 @@
       var nome = el('input', { value: f ? f.nome : '', required: true }), mat = el('input', { value: f ? (f.matricula || '') : '', inputmode: 'numeric' });
       var fun = el('input', { value: f ? (f.funcao_texto || '') : '', list: 'dlProf' }), adm = el('input', { type: 'date', value: f && f.admissao ? f.admissao : '' });
       var cpf = el('input', { value: f ? (f.cpf || '') : '', inputmode: 'numeric', placeholder: 'opcional' });
+      var rg = el('input', { value: f ? (f.rg || '') : '', placeholder: 'opcional' }), rgOrg = el('input', { value: f ? (f.rg_orgao || '') : '', placeholder: 'ex.: SSP' });
+      var rgUf = el('input', { value: f ? (f.rg_uf || '') : '', maxlength: '2', placeholder: 'UF', style: 'text-transform:uppercase' });
+      var empAtual = f ? f.empresa_id : null;
+      var emp = selecao([['', empAtual ? '' : '— sem empresa definida —']].concat(emps.filter(function (e) { return e.ativa || e.id === empAtual; }).map(function (e) { return [e.id, nomeEmp(e.id)]; })), empAtual || '');
+      emp.disabled = !podeVinculo;
+      var dtEmp = el('input', { type: 'date', value: hojeISO() }), obsEmp = el('input', { placeholder: 'Motivo da mudança (opcional)' });
+      var blocoMud = el('div', { class: 'form', hidden: true }, [el('label', {}, ['Data da mudança de empresa', dtEmp]), el('label', {}, ['Motivo', obsEmp])]);
+      emp.onchange = function () { blocoMud.hidden = !(f && emp.value && emp.value !== (empAtual || '')); };
       var msg = el('p', { class: 'msg er', hidden: true });
       var salvar = el('button', { type: 'button', class: 'btn', text: 'Salvar' }), cancelar = el('button', { type: 'button', class: 'btn sec', text: 'Cancelar' });
       form.appendChild(el('h2', { text: f ? 'Editar funcionário' : 'Novo funcionário', style: 'margin-bottom:12px' }));
-      form.appendChild(el('div', { class: 'form' }, [el('label', {}, ['Nome completo *', nome]), el('label', {}, ['Matrícula', mat]), el('label', {}, ['Função', fun]), el('label', {}, ['Admissão', adm]), el('label', {}, ['CPF', cpf])]));
+      form.appendChild(el('div', { class: 'form' }, [el('label', {}, ['Nome completo *', nome]), el('label', {}, ['Matrícula', mat]), el('label', {}, ['Função', fun]), el('label', {}, ['Admissão', adm]), el('label', {}, ['CPF', cpf]),
+        el('label', {}, ['RG', rg]), el('label', {}, ['Órgão emissor', rgOrg]), el('label', {}, ['UF do RG', rgUf]),
+        el('label', {}, ['Empresa de vínculo' + (podeVinculo ? '' : ' (somente RH/ADM altera)'), emp])]));
+      form.appendChild(blocoMud);
       form.appendChild(el('div', { class: 'acoes', style: 'margin-top:12px' }, [salvar, cancelar])); form.appendChild(msg);
       cancelar.onclick = function () { form.hidden = true; };
       salvar.onclick = async function () {
@@ -619,9 +636,16 @@
             profId = p.id;
           }
           var cpfN = cpf.value.replace(/\D/g, ''); if (cpfN && cpfN.length !== 11) throw new Error('CPF deve ter 11 dígitos.');
-          var dados = { nome: n, matricula: mat.value.trim() || null, funcao_texto: funcao || null, profissao_id: profId, admissao: adm.value || null, cpf: cpfN ? cpfN.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4') : null };
-          if (f) await consulta(sb.from('funcionarios').update(dados).eq('id', f.id));
-          else await consulta(sb.from('funcionarios').insert(dados));
+          var uf = rgUf.value.trim().toUpperCase(); if (uf && !/^[A-Z]{2}$/.test(uf)) throw new Error('UF do RG: use 2 letras (ex.: AM).');
+          var dados = { nome: n, matricula: mat.value.trim() || null, funcao_texto: funcao || null, profissao_id: profId, admissao: adm.value || null, cpf: cpfN ? cpfN.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4') : null,
+            rg: rg.value.trim() || null, rg_orgao: rgOrg.value.trim().toUpperCase() || null, rg_uf: uf || null };
+          if (f) {
+            await consulta(sb.from('funcionarios').update(dados).eq('id', f.id));
+            if (podeVinculo && emp.value && emp.value !== (empAtual || '')) await rpc('funcionario_definir_empresa', { p_funcionario: f.id, p_empresa: emp.value, p_data: dtEmp.value || hojeISO(), p_obs: obsEmp.value || null });
+          } else {
+            if (podeVinculo && emp.value) dados.empresa_id = emp.value;
+            await consulta(sb.from('funcionarios').insert(dados));
+          }
           form.hidden = true; toast(f ? 'Funcionário atualizado.' : 'Funcionário cadastrado.', 'ok');
           base = await carregarBase(true); pintar();
         } catch (e) { msg.hidden = false; msg.textContent = erroTexto(e); }
@@ -637,7 +661,13 @@
       var regs = await consulta(sb.from('registros_diarios').select('data,status,obra_id,atividade,excluido_em,motivo_exclusao').eq('funcionario_id', f.id).order('data', { ascending: false }).limit(120));
       box.removeChild(box.lastChild);
       if (f.situacao !== 'ativo') box.appendChild(el('p', { class: 'msg av', text: 'DESLIGADO' + (f.desligado_em ? ' em ' + dataBR(f.desligado_em) : '') + (f.desligamento_motivo ? ' · ' + f.desligamento_motivo : '') + (f.desligamento_registrado_por_nome ? ' · registrado por ' + f.desligamento_registrado_por_nome + ' em ' + dataHoraBR(f.desligamento_registrado_em) : '') }));
-      if (S.usuario.perfil === 'ADM') {
+      box.appendChild(el('p', { class: 'nota', text: 'Empresa de vínculo: ' + (nomeEmp(f.empresa_id) || 'não definida') + (f.cpf ? ' · CPF ' + f.cpf : '') + (f.rg ? ' · RG ' + f.rg + (f.rg_orgao ? ' ' + f.rg_orgao : '') + (f.rg_uf ? '/' + f.rg_uf : '') : '') }));
+      var vincs = await consulta(sb.from('funcionarios_vinculos').select('empresa_anterior_id,empresa_nova_id,data_mudanca,observacao,registrado_por_nome,registrado_em').eq('funcionario_id', f.id).order('registrado_em', { ascending: false }));
+      if (vincs.length) {
+        box.appendChild(el('h2', { text: 'Histórico de empresa de vínculo (' + vincs.length + ')', style: 'font-size:15px;margin:8px 0 4px' }));
+        vincs.forEach(function (v) { box.appendChild(el('p', { class: 'nota', text: dataBR(v.data_mudanca) + ': ' + (v.empresa_anterior_id ? nomeEmp(v.empresa_anterior_id) : 'sem empresa') + ' → ' + nomeEmp(v.empresa_nova_id) + (v.observacao ? ' · ' + v.observacao : '') + ' · por ' + (v.registrado_por_nome || '—') + ' em ' + dataHoraBR(v.registrado_em) })); });
+      }
+      if (pode('contratos.ver')) {
         var cts = await consulta(sb.from('contratos_situacao').select('admissao,periodo1_dias,periodo2_dias,vencimento1,vencimento2,situacao').eq('funcionario_id', f.id).order('admissao', { ascending: false }));
         box.appendChild(el('h2', { text: 'Contratos de trabalho (' + cts.length + ')', style: 'font-size:15px;margin:8px 0 4px' }));
         cts.forEach(function (k) { box.appendChild(el('p', { class: 'nota', text: 'Admissão ' + dataBR(k.admissao) + ' · ' + k.periodo1_dias + (k.periodo2_dias ? ' + ' + k.periodo2_dias : '') + ' dias · venc. ' + dataBR(k.vencimento1) + (k.vencimento2 ? ' / prorrogação ' + dataBR(k.vencimento2) : '') + ' · ' + (ROT_SIT_CONTRATO[k.situacao] || k.situacao) })); });
@@ -657,6 +687,8 @@
       base.funcionarios.forEach(function (f) {
         if (filtro.value === 'ativo' && f.situacao !== 'ativo') return;
         if (filtro.value === 'desligado' && f.situacao === 'ativo') return;
+        if (fEmp.value === '-' && f.empresa_id) return;
+        if (fEmp.value && fEmp.value !== '-' && f.empresa_id !== fEmp.value) return;
         if (t && chave(f.nome + ' ' + (f.matricula || '') + ' ' + (f.funcao_texto || '')).indexOf(t) < 0) return;
         n++;
         var acoes = el('div', { class: 'acoes' });
@@ -670,11 +702,12 @@
           } }));
         }
         tb.appendChild(el('tr', {}, [el('td', { text: f.nome }), el('td', { text: f.matricula || '' }), el('td', { text: f.funcao_texto || '' }), el('td', { text: f.admissao ? dataBR(f.admissao) : '' }),
+          el('td', {}, [f.empresa_id ? document.createTextNode(nomeEmp(f.empresa_id)) : el('span', { class: 'selo av', text: 'Sem empresa' })]),
           el('td', {}, [el('span', { class: 'selo ' + (f.situacao === 'ativo' ? 'ok' : 'ne'), text: f.situacao === 'ativo' ? 'Ativo' : 'Desligado' + (f.desligado_em ? ' em ' + dataBR(f.desligado_em) : '') })]), el('td', { text: f.pendencias || '', style: 'font-size:13px;color:#8a5a00' }), el('td', {}, [acoes])]));
       });
       limpar(tabela);
       tabela.appendChild(el('p', { class: 'nota', text: n + ' funcionário(s)', style: 'margin-bottom:8px' }));
-      tabela.appendChild(el('table', {}, [el('thead', {}, [el('tr', {}, ['Nome', 'Matrícula', 'Função', 'Admissão', 'Situação', 'Pendências', ''].map(function (h) { return el('th', { text: h }); }))]), tb]));
+      tabela.appendChild(el('table', {}, [el('thead', {}, [el('tr', {}, ['Nome', 'Matrícula', 'Função', 'Admissão', 'Empresa', 'Situação', 'Pendências', ''].map(function (h) { return el('th', { text: h }); }))]), tb]));
     }
     function abrirDesligamento(f) {
       limpar(form); form.hidden = false;
@@ -693,7 +726,7 @@
       };
       form.scrollIntoView({ behavior: 'smooth' });
     }
-    busca.oninput = pintar; filtro.onchange = pintar; novo.onclick = function () { abrirForm(null); };
+    busca.oninput = pintar; filtro.onchange = pintar; fEmp.onchange = pintar; novo.onclick = function () { abrirForm(null); };
     pintar();
   }
 
@@ -737,7 +770,66 @@
     busca.oninput = pintar; novo.onclick = function () { abrirForm(null); }; pintar();
   }
 
-  /* ================= PÁGINA: CONTRATOS DE TRABALHO (somente ADM — conferido também no banco) ================= */
+  /* ================= PÁGINA: EMPRESAS (ADM e RH — conferido também no banco) ================= */
+  function formatarCNPJ(v) { var d = String(v || '').replace(/\D/g, ''); return d.length === 14 ? d.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5') : v; }
+  async function pgEmpresas(c) {
+    var lista = [], base = await carregarBase(true);
+    var busca = el('input', { type: 'search', placeholder: 'Pesquisar por razão social, nome fantasia ou CNPJ' });
+    var fSit = selecao([['1', 'Ativas'], ['0', 'Inativas'], ['', 'Todas']], '1');
+    var form = el('div', { class: 'card', hidden: true }), tabela = el('div', { class: 'tw' });
+    var novo = el('button', { type: 'button', class: 'btn', text: 'Cadastrar empresa' });
+    limpar(c);
+    c.appendChild(el('div', { class: 'cab' }, [el('h1', { class: 'tit', text: 'Empresas' }), novo]));
+    c.appendChild(el('p', { class: 'nota', text: 'Empresas de vínculo dos funcionários (Masters e terceirizadas/parceiras). Empresa inativa não recebe novos vínculos, mas continua nos históricos. Nada é apagado.' }));
+    c.appendChild(el('div', { class: 'filtros' }, [el('label', { style: 'flex:1;min-width:240px' }, ['Pesquisar', busca]), el('label', {}, ['Situação', fSit])]));
+    c.appendChild(form); c.appendChild(el('section', { class: 'card' }, [tabela]));
+    async function carregar() { lista = await consulta(sb.from('empresas').select('*').order('razao_social')); pintar(); }
+    function abrirForm(e) {
+      limpar(form); form.hidden = false;
+      var rs = el('input', { value: e ? e.razao_social : '' }), nf = el('input', { value: e ? (e.nome_fantasia || '') : '' });
+      var cnpj = el('input', { value: e ? formatarCNPJ(e.cnpj) : '', inputmode: 'numeric', placeholder: '00.000.000/0000-00' });
+      var sit = selecao([['1', 'Ativa'], ['0', 'Inativa']], e ? (e.ativa ? '1' : '0') : '1'), obs = el('input', { value: e ? (e.observacao || '') : '' });
+      var msg = el('p', { class: 'msg er', hidden: true }), salvar = el('button', { type: 'button', class: 'btn', text: 'Salvar' });
+      form.appendChild(el('h2', { text: e ? 'Editar empresa' : 'Nova empresa', style: 'margin-bottom:12px' }));
+      form.appendChild(el('div', { class: 'form' }, [el('label', {}, ['Razão social *', rs]), el('label', {}, ['Nome fantasia', nf]), el('label', {}, ['CNPJ *', cnpj]), el('label', {}, ['Situação', sit]), el('label', {}, ['Observação', obs])]));
+      form.appendChild(el('div', { class: 'acoes', style: 'margin-top:12px' }, [salvar, el('button', { type: 'button', class: 'btn sec', text: 'Cancelar', onclick: function () { form.hidden = true; } })])); form.appendChild(msg);
+      salvar.onclick = async function () {
+        var r = rs.value.replace(/\s+/g, ' ').trim(), d = cnpj.value.replace(/\D/g, '');
+        if (!r) { msg.hidden = false; msg.textContent = 'Informe a razão social.'; return; }
+        if (d.length !== 14) { msg.hidden = false; msg.textContent = 'CNPJ deve ter 14 dígitos.'; return; }
+        var dup = lista.filter(function (x) { return x.cnpj.replace(/\D/g, '') === d && (!e || x.id !== e.id); })[0];
+        if (dup) { msg.hidden = false; msg.textContent = 'CNPJ já cadastrado: ' + dup.razao_social + '.'; return; }
+        if (e && e.ativa && sit.value === '0' && !confirm('Desativar ' + r + '? Ela deixa de aparecer para novos vínculos; os vínculos e históricos atuais ficam preservados.')) return;
+        salvar.disabled = true;
+        try {
+          var dados = { razao_social: r, nome_fantasia: nf.value.trim() || null, cnpj: formatarCNPJ(d), ativa: sit.value === '1', observacao: obs.value.trim() || null };
+          if (e) await consulta(sb.from('empresas').update(dados).eq('id', e.id)); else await consulta(sb.from('empresas').insert(dados));
+          form.hidden = true; toast(e ? 'Empresa atualizada.' : 'Empresa cadastrada.', 'ok'); await carregar(); carregarBase(true);
+        } catch (x) { msg.hidden = false; msg.textContent = /cnpj_check/.test(String(x && x.message)) ? 'CNPJ inválido (dígitos verificadores não conferem).' : /empresas_cnpj_uk/.test(String(x && x.message)) ? 'CNPJ já cadastrado.' : erroTexto(x); }
+        finally { salvar.disabled = false; }
+      };
+      rs.focus(); form.scrollIntoView({ behavior: 'smooth' });
+    }
+    function pintar() {
+      var t = chave(busca.value), tb = el('tbody'), qt = {};
+      base.funcionarios.forEach(function (f) { if (f.empresa_id && f.situacao === 'ativo') qt[f.empresa_id] = (qt[f.empresa_id] || 0) + 1; });
+      lista.forEach(function (e) {
+        if (fSit.value === '1' && !e.ativa) return; if (fSit.value === '0' && e.ativa) return;
+        if (t && chave(e.razao_social + ' ' + (e.nome_fantasia || '') + ' ' + e.cnpj + ' ' + e.cnpj.replace(/\D/g, '')).indexOf(t) < 0) return;
+        tb.appendChild(el('tr', {}, [el('td', { text: e.razao_social }), el('td', { text: e.nome_fantasia || '' }), el('td', { text: formatarCNPJ(e.cnpj) }), el('td', { text: String(qt[e.id] || 0) }),
+          el('td', {}, [el('span', { class: 'selo ' + (e.ativa ? 'ok' : 'ne'), text: e.ativa ? 'Ativa' : 'Inativa' })]),
+          el('td', {}, [el('button', { type: 'button', class: 'btn sec min', text: 'Editar', onclick: function () { abrirForm(e); } })])]));
+      });
+      var semEmp = base.funcionarios.filter(function (f) { return f.situacao === 'ativo' && !f.empresa_id; }).length;
+      limpar(tabela);
+      if (semEmp) tabela.appendChild(el('p', { class: 'msg av', text: semEmp + ' funcionário(s) ativo(s) sem empresa de vínculo definida. Complete em Funcionários → filtro "Sem empresa definida" → Editar.' }));
+      tabela.appendChild(el('table', {}, [el('thead', {}, [el('tr', {}, ['Razão social', 'Nome fantasia', 'CNPJ', 'Funcionários ativos', 'Situação', ''].map(function (h) { return el('th', { text: h }); }))]), tb]));
+    }
+    busca.oninput = pintar; fSit.onchange = pintar; novo.onclick = function () { abrirForm(null); };
+    await carregar();
+  }
+
+  /* ================= PÁGINA: CONTRATOS DE TRABALHO (ADM, RH e autorizados — conferido também no banco) ================= */
   var ROT_SIT_CONTRATO = { EM_EXPERIENCIA: 'Em experiência', PRORROGADO: 'Prorrogado', EFETIVADO: 'Efetivado', ENCERRADO: 'Encerrado', PENDENTE_DECISAO: 'Decisão pendente', CANCELADO: 'Cancelado' };
   var ROT_ALERTA = { VENCIDO_SEM_DECISAO: ['Vencido sem decisão', 'er'], VENCE_EM_BREVE: ['Vence em breve', 'av'], DECISAO_PENDENTE: ['Decisão pendente', 'av'], EM_DIA: ['Em dia', 'ok'], CONCLUIDO: ['Concluído', 'ne'] };
   async function lerConfigRH() {
@@ -746,7 +838,8 @@
     return { auto: c.renovacao_automatica !== false, p1: Number(c.periodo1_padrao_dias || 45), p2: Number(c.periodo2_padrao_dias || 45), alerta: Number(c.alerta_antecedencia_dias || 7) };
   }
   async function pgContratos(c) {
-    if (S.usuario.perfil !== 'ADM') { limpar(c).appendChild(el('p', { class: 'msg er', text: 'Somente administradores acessam Contratos de Trabalho.' })); return; }
+    if (!pode('contratos.ver')) { limpar(c).appendChild(el('p', { class: 'msg er', text: 'Seu usuário não tem acesso a Contratos de Trabalho.' })); return; }
+    var podeGerirCt = pode('contratos.gerir');
     var base = await carregarBase(true), cfg = await lerConfigRH();
     var busca = el('input', { type: 'search', placeholder: 'Pesquisar por nome ou matrícula' });
     var fAlerta = selecao([['', 'Todos os alertas'], ['VENCIDO_SEM_DECISAO', 'Vencidos sem decisão'], ['VENCE_EM_BREVE', 'Vencem em breve'], ['DECISAO_PENDENTE', 'Decisão pendente'], ['EM_DIA', 'Em dia'], ['CONCLUIDO', 'Concluídos']], S.ctAlerta || '');
@@ -755,6 +848,7 @@
     var bImp = el('button', { type: 'button', class: 'btn', text: 'Importar planilha de contratos' });
     var bNovo = el('button', { type: 'button', class: 'btn sec', text: 'Novo contrato' });
     var bCfg = el('button', { type: 'button', class: 'btn sec', text: 'Configuração' });
+    if (!podeGerirCt) { bImp.hidden = true; bNovo.hidden = true; bCfg.hidden = true; }
     limpar(c);
     c.appendChild(el('div', { class: 'cab' }, [el('h1', { class: 'tit', text: 'Contratos de Trabalho' }), el('div', { class: 'acoes' }, [bImp, bNovo, bCfg])]));
     c.appendChild(el('p', { class: 'nota', text: 'Contratos de experiência. Renovação automática: ' + (cfg.auto ? 'LIGADA (' + cfg.p1 + ' + ' + cfg.p2 + ' dias)' : 'DESLIGADA (só o 1º período: ' + cfg.p1 + ' dias)') +
@@ -819,7 +913,7 @@
       var obs = el('input', { placeholder: 'Observação da decisão (opcional)' });
       var diasP2 = el('input', { type: 'number', min: '1', max: String(90 - x.periodo1_dias), value: String(x.periodo2_dias || Math.min(cfg.p2, 90 - x.periodo1_dias)), style: 'max-width:120px' });
       async function acao(nome, args, msgOk) { try { await rpc(nome, args); toast(msgOk, 'ok'); await carregar(); await detalhe(id); } catch (e) { toast(erroTexto(e), 'er'); } }
-      if (aberto) {
+      if (aberto && podeGerirCt) {
         box.appendChild(el('h2', { text: 'Registrar decisão do RH', style: 'font-size:16px' }));
         box.appendChild(el('div', { class: 'acoes', style: 'align-items:end' }, [
           el('label', {}, ['Dias do 2º período', diasP2]),
@@ -839,7 +933,7 @@
             el('button', { type: 'button', class: 'btn sec', text: 'Salvar prazos', onclick: function () { acao('contrato_definir_periodos', { p_contrato: id, p_periodo1: Number(p1.value), p_periodo2: p2.value ? Number(p2.value) : null, p_motivo: mot.value }, 'Prazos atualizados.'); } })])]));
       }
       var txtObs = el('input', { placeholder: 'Anotação no histórico do contrato' });
-      box.appendChild(el('div', { class: 'acoes' }, [txtObs, el('button', { type: 'button', class: 'btn sec min', text: 'Anotar', onclick: function () { acao('contrato_observacao', { p_contrato: id, p_texto: txtObs.value }, 'Anotação registrada.'); } }),
+      if (podeGerirCt) box.appendChild(el('div', { class: 'acoes' }, [txtObs, el('button', { type: 'button', class: 'btn sec min', text: 'Anotar', onclick: function () { acao('contrato_observacao', { p_contrato: id, p_texto: txtObs.value }, 'Anotação registrada.'); } }),
         el('button', { type: 'button', class: 'btn sec min', text: 'Emitir ficha de avaliação', onclick: function () { S.fichaFunc = x.funcionario_id; irPara('fichas'); } }),
         x.situacao !== 'CANCELADO' ? el('button', { type: 'button', class: 'btn perigo min', text: 'Cancelar contrato', onclick: function () { var m = prompt('Motivo do cancelamento (o registro é preservado):'); if (m) acao('contrato_cancelar', { p_contrato: id, p_motivo: m }, 'Contrato cancelado.'); } }) : null]));
       box.appendChild(el('h2', { text: 'Fichas de avaliação (' + fichas.length + ')', style: 'font-size:16px' }));
@@ -1288,6 +1382,8 @@
   /* ================= PÁGINA: USUÁRIOS ================= */
   async function pgUsuarios(c) {
     var perfis = await consulta(sb.from('perfis').select('codigo,nome').order('nome'));
+    var ppCt = await consulta(sb.from('perfil_permissoes').select('perfil_codigo').eq('permissao_codigo', 'contratos.ver'));
+    var perfisComCt = ppCt.map(function (x) { return x.perfil_codigo; });
     var tabela = el('div', { class: 'tw' }), form = el('div', { class: 'card', hidden: true }), codigoBox = el('div');
     var novo = el('button', { type: 'button', class: 'btn', text: 'Novo usuário' });
     limpar(c);
@@ -1300,12 +1396,25 @@
       if (u) login.disabled = true;
       var perfil = selecao(perfis.filter(function (p) { return p.codigo !== 'GESTOR' || (u && u.perfil === 'GESTOR'); }).map(function (p) { return [p.codigo, p.nome]; }), u ? u.perfil : 'USUARIO');
       var msg = el('p', { class: 'msg er', hidden: true }), salvar = el('button', { type: 'button', class: 'btn', text: 'Salvar' });
+      var ctChk = el('input', { type: 'checkbox' }), ctLinha = el('label', { style: 'flex-direction:row;align-items:center;gap:8px' }, [ctChk, 'Autorizar acesso a Contratos de Trabalho (ver e gerir)']);
+      var ctAntes = false;
+      function ajustaCt() { ctLinha.hidden = !u || perfisComCt.indexOf(perfil.value) >= 0; }
+      perfil.onchange = ajustaCt; ajustaCt();
+      if (u) consulta(sb.from('usuario_permissoes').select('permissao_codigo,concedida').eq('usuario_id', u.id).in('permissao_codigo', ['contratos.ver', 'contratos.gerir']))
+        .then(function (l) { ctAntes = l.some(function (x) { return x.concedida && x.permissao_codigo === 'contratos.ver'; }); ctChk.checked = ctAntes; }).catch(function () { /* ignora */ });
       form.appendChild(el('div', { class: 'form' }, [el('label', {}, ['Nome completo', nome]), el('label', {}, ['Nome de usuário', login]), el('label', {}, ['Perfil', perfil])]));
+      form.appendChild(ctLinha);
       form.appendChild(el('div', { class: 'acoes', style: 'margin-top:12px' }, [salvar, el('button', { type: 'button', class: 'btn sec', text: 'Cancelar', onclick: function () { form.hidden = true; } })])); form.appendChild(msg);
       salvar.onclick = async function () {
         salvar.disabled = true;
         try {
-          if (u) await consulta(sb.from('usuarios').update({ nome: nome.value.trim(), perfil_codigo: perfil.value }).eq('id', u.id));
+          if (u) {
+            await consulta(sb.from('usuarios').update({ nome: nome.value.trim(), perfil_codigo: perfil.value }).eq('id', u.id));
+            if (!ctLinha.hidden && ctChk.checked !== ctAntes) {
+              if (ctChk.checked) await consulta(sb.from('usuario_permissoes').upsert(['contratos.ver', 'contratos.gerir'].map(function (p) { return { usuario_id: u.id, permissao_codigo: p, concedida: true }; })));
+              else await consulta(sb.from('usuario_permissoes').delete().eq('usuario_id', u.id).in('permissao_codigo', ['contratos.ver', 'contratos.gerir']));
+            }
+          }
           else { await rpc('admin_criar_usuario', { p_nome: nome.value, p_login: login.value, p_perfil: perfil.value }); alert('Usuário cadastrado. Envie o link do aplicativo e o nome de usuário ao colega: ele deve tocar em "Primeiro acesso / criar minha senha".'); }
           form.hidden = true; carregar();
         } catch (e) { msg.hidden = false; msg.textContent = erroTexto(e); } finally { salvar.disabled = false; }
