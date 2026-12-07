@@ -275,6 +275,7 @@
   ];
   var PAGINAS_SESMT = [
     ['aso', 'ASO', 'sesmt.aso', pgASO],
+    ['integracoes', 'Integrações', 'sesmt.integracao', pgIntegracoes],
     ['config', 'Configurações', null, pgConfig]
   ];
   function paginasPermitidas() { return (S.ambiente === 'SESMT' ? PAGINAS_SESMT : PAGINAS_RH).filter(function (p) { return !p[2] || pode(p[2]); }); }
@@ -305,10 +306,11 @@
     relatorios: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
     usuarios: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
     config: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
-    aso: '<path d="M12 21s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.6-7 10-7 10z"/>'
+    aso: '<path d="M12 21s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.6-7 10-7 10z"/>',
+    integracoes: '<path d="M12 3l8 4v5c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V7z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>'
   };
   var GRUPO = { inicio: 'Operação', efetivo: 'Operação', transferencias: 'Operação', funcionarios: 'Cadastros', obras: 'Cadastros', empresas: 'Cadastros',
-    contratos: 'Recursos humanos', fichas: 'Recursos humanos', relatorios: 'Recursos humanos', usuarios: 'Sistema', config: 'Sistema', aso: 'Saúde e segurança' };
+    contratos: 'Recursos humanos', fichas: 'Recursos humanos', relatorios: 'Recursos humanos', usuarios: 'Sistema', config: 'Sistema', aso: 'Saúde e segurança', integracoes: 'Saúde e segurança' };
   var ORDEM_GRUPOS = ['Operação', 'Cadastros', 'Recursos humanos', 'Saúde e segurança', 'Sistema'];
   function icone(id, tam) { var sp = document.createElement('span'); sp.style.display = 'inline-flex'; sp.setAttribute('aria-hidden', 'true');
     sp.innerHTML = '<svg width="' + (tam || 18) + '" height="' + (tam || 18) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + (ICO[id] || ICO.inicio) + '</svg>'; return sp; }
@@ -361,6 +363,12 @@
         if (av) l.push({ n: av, t: 'ASOs vencidos', tipo: 'er', amb: 'SESMT', pg: 'aso', badge: 'aso', ir: function () { S.asoFiltro = 'VENCIDO'; } });
         if (ap) l.push({ n: ap, t: 'ASOs vencendo ou pendentes de atualização', tipo: 'av', amb: 'SESMT', pg: 'aso', ir: function () { S.asoFiltro = 'VENCENDO'; } });
       }
+      if (pode('sesmt.integracao')) {
+        var mz = await rpc('integracao_matriz', { p_funcionario: null });
+        var sem = mz.filter(function (x) { return x.status === 'SEM_INTEGRACAO' || x.status === 'VENCIDA'; }).length, agu = mz.filter(function (x) { return x.status === 'AGUARDANDO_REALIZACAO' || x.status === 'AGUARDANDO_DOCUMENTACAO' || x.status === 'VENCENDO'; }).length;
+        if (sem) l.push({ n: sem, t: 'Integrações faltando ou vencidas por obra', tipo: 'er', amb: 'SESMT', pg: 'integracoes', badge: 'integracoes', ir: function () { S.intFiltro = 'PENDENTE'; } });
+        if (agu) l.push({ n: agu, t: 'Integrações aguardando realização, documento ou vencendo', tipo: 'av', amb: 'SESMT', pg: 'integracoes', ir: function () { S.intFiltro = 'AGUARDANDO'; } });
+      }
       if (pode('empresas.gerir') && S.cache.base) {
         var se = S.cache.base.funcionarios.filter(function (f) { return f.situacao === 'ativo' && !f.empresa_id; }).length;
         if (se) l.push({ n: se, t: 'Funcionários ativos sem empresa de vínculo', tipo: 'ne', amb: 'RH', pg: 'funcionarios' });
@@ -402,6 +410,7 @@
       .on('postgres_changes', { event: '*', schema: 'public', table: 'fichas_avaliacao' }, aoMudar)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'contratos_trabalho' }, aoMudar)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'asos' }, aoMudar)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'integracoes' }, aoMudar)
       .subscribe(function (status) { S.aoVivo = status === 'SUBSCRIBED'; var a = $('aoVivo'); if (a) pintarAoVivo(a); });
   }
   function aoMudar() {
@@ -413,6 +422,7 @@
       if (S.pagina === 'fichas' && S.recarregarFichas) S.recarregarFichas();
       if (S.pagina === 'contratos' && S.recarregarContratos) S.recarregarContratos();
       if (S.pagina === 'aso' && S.recarregarASO) S.recarregarASO();
+      if (S.pagina === 'integracoes' && S.recarregarInt) S.recarregarInt();
     }, 600);
   }
   function pintarAoVivo(a) {
@@ -425,9 +435,9 @@
     if (!forcar && S.cache.base && Date.now() - S.cache.base.em < 30000) return S.cache.base;
     try {
       var r = await Promise.all([
-        consulta(sb.from('funcionarios').select('id,matricula,nome,funcao_texto,profissao_id,admissao,situacao,pendencias,cpf,rg,rg_orgao,rg_uf,empresa_id,desligado_em,desligamento_motivo,desligamento_registrado_por_nome,desligamento_registrado_em').order('nome')),
+        consulta(sb.from('funcionarios').select('id,matricula,nome,funcao_texto,profissao_id,admissao,situacao,pendencias,cpf,rg,rg_orgao,rg_uf,empresa_id,obra_prevista_id,desligado_em,desligamento_motivo,desligamento_registrado_por_nome,desligamento_registrado_em').order('nome')),
         consulta(sb.from('empresas').select('id,razao_social,nome_fantasia,cnpj,ativa').order('razao_social')),
-        consulta(sb.from('obras').select('id,codigo,nome,responsavel,situacao').order('nome')),
+        consulta(sb.from('obras').select('id,codigo,nome,responsavel,situacao,cliente').order('nome')),
         consulta(sb.from('equipes').select('id,nome,obra_id,situacao').order('nome'))
       ]);
       S.cache.base = { funcionarios: r[0], empresas: r[1], obras: r[2], equipes: r[3], em: Date.now() };
@@ -718,6 +728,7 @@
       var empAtual = f ? f.empresa_id : null;
       var emp = selecao([['', empAtual ? '' : '— sem empresa definida —']].concat(emps.filter(function (e) { return e.ativa || e.id === empAtual; }).map(function (e) { return [e.id, nomeEmp(e.id)]; })), empAtual || '');
       emp.disabled = !podeVinculo;
+      var obraPrev = selecao([['', '— não definida —']].concat(base.obras.filter(function (o) { return o.situacao === 'ativa' || (f && f.obra_prevista_id === o.id); }).map(function (o) { return [o.id, nomeObra(o)]; })), f ? (f.obra_prevista_id || '') : '');
       var dtEmp = el('input', { type: 'date', value: hojeISO() }), obsEmp = el('input', { placeholder: 'Motivo da mudança (opcional)' });
       var blocoMud = el('div', { class: 'form', hidden: true }, [el('label', {}, ['Data da mudança de empresa', dtEmp]), el('label', {}, ['Motivo', obsEmp])]);
       emp.onchange = function () { blocoMud.hidden = !(f && emp.value && emp.value !== (empAtual || '')); };
@@ -726,7 +737,8 @@
       form.appendChild(el('h2', { text: f ? 'Editar funcionário' : 'Novo funcionário', style: 'margin-bottom:12px' }));
       form.appendChild(el('div', { class: 'form' }, [el('label', {}, ['Nome completo *', nome]), el('label', {}, ['Matrícula', mat]), el('label', {}, ['Função', fun]), el('label', {}, ['Admissão', adm]), el('label', {}, ['CPF', cpf]),
         el('label', {}, ['RG', rg]), el('label', {}, ['Órgão emissor', rgOrg]), el('label', {}, ['UF do RG', rgUf]),
-        el('label', {}, ['Empresa de vínculo' + (podeVinculo ? '' : ' (somente RH/ADM altera)'), emp])]));
+        el('label', {}, ['Empresa de vínculo' + (podeVinculo ? '' : ' (somente RH/ADM altera)'), emp]),
+        el('label', {}, ['Obra onde vai trabalhar (avisa o SESMT sobre integração)', obraPrev])]));
       form.appendChild(blocoMud);
       form.appendChild(el('div', { class: 'acoes', style: 'margin-top:12px' }, [salvar, cancelar])); form.appendChild(msg);
       cancelar.onclick = function () { form.hidden = true; };
@@ -743,7 +755,7 @@
           var cpfN = cpf.value.replace(/\D/g, ''); if (cpfN && cpfN.length !== 11) throw new Error('CPF deve ter 11 dígitos.');
           var uf = rgUf.value.trim().toUpperCase(); if (uf && !/^[A-Z]{2}$/.test(uf)) throw new Error('UF do RG: use 2 letras (ex.: AM).');
           var dados = { nome: n, matricula: mat.value.trim() || null, funcao_texto: funcao || null, profissao_id: profId, admissao: adm.value || null, cpf: cpfN ? cpfN.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4') : null,
-            rg: rg.value.trim() || null, rg_orgao: rgOrg.value.trim().toUpperCase() || null, rg_uf: uf || null };
+            rg: rg.value.trim() || null, rg_orgao: rgOrg.value.trim().toUpperCase() || null, rg_uf: uf || null, obra_prevista_id: obraPrev.value || null };
           if (f) {
             await consulta(sb.from('funcionarios').update(dados).eq('id', f.id));
             if (podeVinculo && emp.value && emp.value !== (empAtual || '')) await rpc('funcionario_definir_empresa', { p_funcionario: f.id, p_empresa: emp.value, p_data: dtEmp.value || hojeISO(), p_obs: obsEmp.value || null });
@@ -776,6 +788,23 @@
         var cts = await consulta(sb.from('contratos_situacao').select('admissao,periodo1_dias,periodo2_dias,vencimento1,vencimento2,situacao').eq('funcionario_id', f.id).order('admissao', { ascending: false }));
         box.appendChild(el('h2', { text: 'Contratos de trabalho (' + cts.length + ')', style: 'font-size:15px;margin:8px 0 4px' }));
         cts.forEach(function (k) { box.appendChild(el('p', { class: 'nota', text: 'Admissão ' + dataBR(k.admissao) + ' · ' + k.periodo1_dias + (k.periodo2_dias ? ' + ' + k.periodo2_dias : '') + ' dias · venc. ' + dataBR(k.vencimento1) + (k.vencimento2 ? ' / prorrogação ' + dataBR(k.vencimento2) : '') + ' · ' + (ROT_SIT_CONTRATO[k.situacao] || k.situacao) })); });
+      }
+      if (pode('integracao.situacao') || pode('sesmt.integracao')) {
+        box.appendChild(el('h2', { text: 'Integrações e liberações', style: 'font-size:15px;margin:8px 0 4px' }));
+        try {
+          var libs = await rpc('liberacoes_obra', { p_funcionario: f.id }), regsI = await consulta(sb.from('integracoes_lista').select('*').eq('funcionario_id', f.id).order('criado_em', { ascending: false }));
+          if (!libs.length) box.appendChild(el('p', { class: 'nota', text: 'Nenhuma obra a verificar (sem obra prevista, sem efetivo recente e sem integração registrada).' }));
+          libs.forEach(function (l) { var o = base.obras.filter(function (x) { return x.id === l.obra_id; })[0];
+            box.appendChild(el('div', { class: 'acoes', style: 'align-items:center' }, [el('b', { text: nomeObra(o), style: 'font-size:14px' }), seloInt(l.integracao), l.aso ? seloAso({ status: l.aso }) : null,
+              el('span', { class: 'selo ' + (l.liberado ? 'ok' : 'er'), text: l.liberado ? 'Liberado na obra' : 'Não liberado' }), el('span', { class: 'nota', text: l.origem + (l.pendencias ? ' · ' + l.pendencias : '') })])); });
+          if (regsI.length) {
+            var tbI = el('tbody');
+            regsI.forEach(function (r) { tbI.appendChild(el('tr', { style: r.situacao === 'CANCELADA' ? 'opacity:.55' : '' }, [el('td', { text: r.obra_nome }), el('td', { text: r.tipo_nome }), el('td', { text: r.realizada_em ? dataBR(r.realizada_em) : (r.prevista_em ? 'prevista ' + dataBR(r.prevista_em) : '—') }),
+              el('td', { text: r.validade ? dataBR(r.validade) : 'sem validade' }), el('td', {}, [seloInt(r.status)]), el('td', { text: (r.vigente ? '' : 'anterior') + (r.anexo_path ? (r.vigente ? '' : ' · ') + 'com documento' : '') }),
+              el('td', {}, [r.anexo_path && pode('sesmt.integracao') ? el('button', { type: 'button', class: 'btn sec min', text: 'Documento', onclick: function () { abrirAnexo(r.anexo_path, 'sesmt-arquivos'); } }) : null])])); });
+            box.appendChild(el('div', { class: 'tw' }, [el('table', {}, [el('thead', {}, [el('tr', {}, ['Obra', 'Tipo', 'Realização', 'Validade', 'Situação', 'Registro', ''].map(function (h) { return el('th', { text: h }); }))]), tbI])]));
+          }
+        } catch (e) { box.appendChild(el('p', { class: 'msg er', text: erroTexto(e) })); }
       }
       var fis = await consulta(sb.from('fichas_avaliacao').select('*').eq('funcionario_id', f.id).order('emitida_em', { ascending: false }));
       box.appendChild(el('h2', { text: 'Fichas de avaliação (' + fis.length + ')', style: 'font-size:15px;margin:8px 0 4px' }));
@@ -849,15 +878,16 @@
       limpar(form); form.hidden = false;
       var cod = el('input', { value: o ? (o.codigo || '') : '' }), nome = el('input', { value: o ? o.nome : '' }), resp = el('input', { value: o ? (o.responsavel || '') : '' });
       var sit = selecao([['ativa', 'Ativa'], ['inativa', 'Inativa']], o ? o.situacao : 'ativa');
+      var cli = el('input', { value: o ? (o.cliente || '') : '', placeholder: 'vazio = a própria obra' });
       var msg = el('p', { class: 'msg er', hidden: true }), salvar = el('button', { type: 'button', class: 'btn', text: 'Salvar' });
       form.appendChild(el('h2', { text: o ? 'Editar obra' : 'Nova obra', style: 'margin-bottom:12px' }));
-      form.appendChild(el('div', { class: 'form' }, [el('label', {}, ['Código', cod]), el('label', {}, ['Nome da obra *', nome]), el('label', {}, ['Responsável', resp]), el('label', {}, ['Situação', sit])]));
+      form.appendChild(el('div', { class: 'form' }, [el('label', {}, ['Código', cod]), el('label', {}, ['Nome da obra *', nome]), el('label', {}, ['Responsável', resp]), el('label', {}, ['Cliente responsável', cli]), el('label', {}, ['Situação', sit])]));
       form.appendChild(el('div', { class: 'acoes', style: 'margin-top:12px' }, [salvar, el('button', { type: 'button', class: 'btn sec', text: 'Cancelar', onclick: function () { form.hidden = true; } })])); form.appendChild(msg);
       salvar.onclick = async function () {
         var n = nome.value.replace(/\s+/g, ' ').trim(); if (!n) { msg.hidden = false; msg.textContent = 'Informe o nome da obra.'; return; }
         salvar.disabled = true;
         try {
-          var d = { codigo: cod.value.trim() || null, nome: n, responsavel: resp.value.trim() || null, situacao: sit.value };
+          var d = { codigo: cod.value.trim() || null, nome: n, responsavel: resp.value.trim() || null, situacao: sit.value, cliente: cli.value.trim() || null };
           if (o) await consulta(sb.from('obras').update(d).eq('id', o.id)); else await consulta(sb.from('obras').insert(d));
           form.hidden = true; toast(o ? 'Obra atualizada.' : 'Obra cadastrada.', 'ok'); base = await carregarBase(true); pintar();
         } catch (e) { msg.hidden = false; msg.textContent = erroTexto(e); } finally { salvar.disabled = false; }
@@ -1492,7 +1522,7 @@
     var ppTodas = await consulta(sb.from('perfil_permissoes').select('perfil_codigo,permissao_codigo'));
     function padraoPerfil(perfil, cod) { return ppTodas.some(function (x) { return x.perfil_codigo === perfil && x.permissao_codigo === cod; }); }
     var AREAS = [['dashboard', 'Início (painel)'], ['efetivo', 'Efetivo diário'], ['funcionarios', 'Funcionários'], ['obras', 'Obras'], ['empresas', 'Empresas'], ['contratos', 'Contratos de trabalho'],
-      ['fichas', 'Fichas de avaliação'], ['transferencias', 'Transferências'], ['relatorios', 'Relatórios'], ['sesmt', 'SESMT'], ['aso', 'ASO (situação, sem dados médicos)'], ['usuarios', 'Usuários e acessos'], ['auditoria', 'Auditoria'], ['config', 'Configurações e backup']];
+      ['fichas', 'Fichas de avaliação'], ['transferencias', 'Transferências'], ['relatorios', 'Relatórios'], ['sesmt', 'SESMT'], ['aso', 'ASO (situação, sem dados médicos)'], ['integracao', 'Integrações (situação por obra)'], ['usuarios', 'Usuários e acessos'], ['auditoria', 'Auditoria'], ['config', 'Configurações e backup']];
     var tabela = el('div', { class: 'tw' }), form = el('div', { class: 'card', hidden: true }), codigoBox = el('div');
     var novo = el('button', { type: 'button', class: 'btn', text: 'Novo usuário' });
     limpar(c);
@@ -1799,6 +1829,226 @@
     }
     [busca].forEach(function (x) { x.oninput = pintar; }); [fSt, fEmp, fObra, fDe, fAte, modo].forEach(function (x) { x.onchange = function () { if (x === fSt) S.asoFiltro = fSt.value; pintar(); }; });
     bNovo.onclick = function () { formulario(null); }; bCfg.onclick = prazos;
+    await carregar();
+  }
+
+  /* ================= SESMT: INTEGRAÇÕES E LIBERAÇÕES POR OBRA (integração vale só para a obra e o tipo em que foi feita) ================= */
+  var ROT_INT = { INTEGRADO: ['Integrado', 'ok'], VENCENDO: ['Vence em breve', 'av'], VENCIDA: ['Vencida', 'er'], SEM_INTEGRACAO: ['Sem integração', 'er'],
+    AGUARDANDO_REALIZACAO: ['Aguardando realização', 'bl'], AGUARDANDO_DOCUMENTACAO: ['Aguardando documentação', 'av'], CANCELADA: ['Cancelada', 'ne'] };
+  function seloInt(st) { var r = ROT_INT[st] || [st || '—', 'ne']; return el('span', { class: 'selo ' + r[1], text: r[0] }); }
+  async function pgIntegracoes(c) {
+    if (!pode('sesmt.integracao')) { limpar(c).appendChild(el('p', { class: 'msg er', text: 'Seu usuário não tem acesso às integrações.' })); return; }
+    var base = await carregarBase(true), emps = base.empresas || [], mapaE = {}, mapaO = {}, mapaF = {};
+    emps.forEach(function (e) { mapaE[e.id] = e; }); base.obras.forEach(function (o) { mapaO[o.id] = o; }); base.funcionarios.forEach(function (f) { mapaF[f.id] = f; });
+    var tipos = [], exig = [], matriz = [], libs = [], regs = [], cfgL = await consulta(sb.from('sesmt_config').select('chave,valor')), cfg = {};
+    cfgL.forEach(function (x) { cfg[x.chave] = Number(x.valor); });
+    var clientes = []; base.obras.forEach(function (o) { var k = o.cliente || o.nome; if (clientes.indexOf(k) < 0) clientes.push(k); }); clientes.sort();
+    var busca = el('input', { type: 'search', placeholder: 'Funcionário ou matrícula' });
+    var modo = selecao([['obra', 'Por funcionário e obra'], ['hist', 'Registros (histórico)']], 'obra');
+    var fSt = selecao([['', 'Todas as situações'], ['PENDENTE', 'Sem integração ou vencida'], ['AGUARDANDO', 'Aguardando (realização/documento)'], ['INTEGRADO', 'Integrados'], ['VENCENDO', 'Vencendo'], ['VENCIDA', 'Vencidas'], ['SEM_INTEGRACAO', 'Sem integração'], ['AGUARDANDO_REALIZACAO', 'Aguardando realização'], ['AGUARDANDO_DOCUMENTACAO', 'Aguardando documentação']], S.intFiltro || '');
+    var fEmp = selecao([['', 'Todas as empresas'], ['-', 'Sem empresa definida']].concat(emps.map(function (e) { return [e.id, e.nome_fantasia || e.razao_social]; })), '');
+    var fObra = selecao([['', 'Todas as obras']].concat(base.obras.map(function (o) { return [o.id, nomeObra(o)]; })), '');
+    var fCli = selecao([['', 'Todos os clientes']].concat(clientes.map(function (k) { return [k, k]; })), '');
+    var fDe = el('input', { type: 'date' }), fAte = el('input', { type: 'date' });
+    var kpis = el('div', { class: 'kpis' }), painel = el('div'), tabela = el('div', { class: 'tw' });
+    var bNovo = el('button', { type: 'button', class: 'btn', text: 'Lançar integração' }), bCfg = el('button', { type: 'button', class: 'btn sec', text: 'Tipos e exigências por obra' });
+    limpar(c);
+    c.appendChild(el('div', { class: 'cab' }, [el('div', {}, [el('h1', { class: 'tit', text: 'Integrações e liberações' }), el('p', { class: 'nota', style: 'font-size:15px;margin-top:4px', text: 'Cada integração vale só para a obra e o tipo em que foi feita. Liberado na obra = integrações exigidas em dia + ASO válido.' })]), el('div', { class: 'acoes' }, [bNovo, bCfg])]));
+    c.appendChild(kpis); c.appendChild(painel);
+    c.appendChild(el('div', { class: 'filtros' }, [el('label', { style: 'flex:1;min-width:180px' }, ['Pesquisar', busca]), el('label', {}, ['Visualização', modo]), el('label', {}, ['Situação', fSt]),
+      el('label', {}, ['Empresa de vínculo', fEmp]), el('label', {}, ['Obra', fObra]), el('label', {}, ['Cliente', fCli]), el('label', {}, ['Realizada de', fDe]), el('label', {}, ['até', fAte])]));
+    c.appendChild(el('section', { class: 'card' }, [tabela]));
+    async function carregar() {
+      var r = await Promise.all([consulta(sb.from('integracao_tipos').select('*').order('nome')), consulta(sb.from('obra_integracoes_exigidas').select('*')),
+        rpc('integracao_matriz', { p_funcionario: null }), rpc('liberacoes_obra', { p_funcionario: null }), consulta(sb.from('integracoes_lista').select('*').order('criado_em', { ascending: false }))]);
+      tipos = r[0]; exig = r[1]; matriz = r[2]; libs = r[3]; regs = r[4]; pintar();
+    }
+    S.recarregarInt = function () { carregar().catch(function () { /* ignora */ }); };
+    function grupoSt(st) { return st === 'SEM_INTEGRACAO' || st === 'VENCIDA' ? 'PENDENTE' : (st === 'AGUARDANDO_REALIZACAO' || st === 'AGUARDANDO_DOCUMENTACAO') ? 'AGUARDANDO' : st; }
+    function passa(fid, oid, st, data, empId) {
+      var f = mapaF[fid] || {}, o = mapaO[oid] || {}, t = chave(busca.value);
+      if (t && chave((f.nome || '') + ' ' + (f.matricula || '')).indexOf(t) < 0) return false;
+      if (fSt.value && st !== fSt.value && grupoSt(st) !== fSt.value) return false;
+      var e = empId !== undefined ? empId : f.empresa_id;
+      if (fEmp.value === '-' && e) return false; if (fEmp.value && fEmp.value !== '-' && e !== fEmp.value) return false;
+      if (fObra.value && oid !== fObra.value) return false;
+      if (fCli.value && (o.cliente || o.nome) !== fCli.value) return false;
+      if ((fDe.value || fAte.value) && !data) return false;
+      if (fDe.value && data < fDe.value) return false; if (fAte.value && data > fAte.value) return false;
+      return true;
+    }
+    function pintar() {
+      var cont = { INTEGRADO: 0, SEM_INTEGRACAO: 0, VENCENDO: 0, VENCIDA: 0, AGUARDANDO_REALIZACAO: 0, AGUARDANDO_DOCUMENTACAO: 0 };
+      matriz.forEach(function (m) { if (cont[m.status] != null) cont[m.status]++; });
+      limpar(kpis);
+      [['INTEGRADO', 'Integrados'], ['SEM_INTEGRACAO', 'Sem integração'], ['VENCENDO', 'Vencem em até ' + (cfg.integracao_alerta_dias || 30) + ' dias'], ['VENCIDA', 'Vencidas'], ['AGUARDANDO_REALIZACAO', 'Aguardando realização'], ['AGUARDANDO_DOCUMENTACAO', 'Aguardando documentação']].forEach(function (k) {
+        var cor = { SEM_INTEGRACAO: 'color:var(--er)', VENCIDA: 'color:var(--er)', VENCENDO: 'color:var(--av)', AGUARDANDO_DOCUMENTACAO: 'color:var(--av)', AGUARDANDO_REALIZACAO: 'color:var(--bl)', INTEGRADO: 'color:var(--ok)' }[k[0]];
+        kpis.appendChild(el('button', { type: 'button', class: 'card kpi', onclick: function () { modo.value = 'obra'; fSt.value = k[0]; S.intFiltro = k[0]; pintar(); } }, [el('small', { text: k[1] }), el('b', { text: String(cont[k[0]]), style: cor })]));
+      });
+      var tb = el('tbody'), n = 0, cab;
+      if (modo.value === 'obra') {
+        cab = ['Funcionário', 'Obra / cliente', 'Por que entra', 'Integrações exigidas', 'ASO', 'Liberação', ''];
+        libs.slice().sort(function (a, b) { return ((mapaF[a.funcionario_id] || {}).nome || '').localeCompare((mapaF[b.funcionario_id] || {}).nome || ''); }).forEach(function (l) {
+          var itens = matriz.filter(function (m) { return m.funcionario_id === l.funcionario_id && m.obra_id === l.obra_id; });
+          if (fSt.value && !itens.some(function (m) { return m.status === fSt.value || grupoSt(m.status) === fSt.value; })) return;
+          var data = itens.map(function (m) { return m.realizada_em; }).filter(Boolean).sort().pop();
+          if (!passa(l.funcionario_id, l.obra_id, fSt.value ? fSt.value : l.integracao, data)) return; n++;
+          var f = mapaF[l.funcionario_id] || {}, o = mapaO[l.obra_id] || {};
+          var lista = el('div', { style: 'display:grid;gap:4px' });
+          itens.forEach(function (m) { lista.appendChild(el('div', { class: 'acoes', style: 'align-items:center;gap:6px' }, [seloInt(m.status), el('span', { class: 'nota', text: m.tipo_nome + (m.validade ? ' · até ' + dataBR(m.validade) : m.realizada_em ? ' · sem validade' : '') })])); });
+          var falta = itens.filter(function (m) { return m.status === 'SEM_INTEGRACAO'; })[0];
+          tb.appendChild(el('tr', {}, [el('td', { text: f.nome + (f.matricula ? ' (' + f.matricula + ')' : '') }), el('td', {}, [el('b', { text: nomeObra(o), style: 'font-weight:600;display:block' }), el('small', { class: 'nota', text: 'Cliente: ' + (o.cliente || o.nome || '') })]),
+            el('td', { class: 'nota', text: l.origem }), el('td', {}, [lista]), el('td', {}, [l.aso ? seloAso({ status: l.aso }) : el('span', { class: 'nota', text: '—' })]),
+            el('td', {}, [el('span', { class: 'selo ' + (l.liberado ? 'ok' : 'er'), text: l.liberado ? 'Liberado' : 'Pendente' })]),
+            el('td', {}, [el('div', { class: 'acoes' }, [falta ? el('button', { type: 'button', class: 'btn sec min', text: 'Lançar', onclick: function () { formulario(null, { funcionario_id: l.funcionario_id, obra_id: l.obra_id, tipo_id: falta.tipo_id }); } }) : null,
+              itens.filter(function (m) { return m.integracao_id; }).length ? el('button', { type: 'button', class: 'btn sec min', text: 'Abrir', onclick: function () { detalhe(itens.filter(function (m) { return m.integracao_id; })[0].integracao_id); } }) : null])])]));
+        });
+      } else {
+        cab = ['Funcionário', 'Obra', 'Tipo', 'Realizada', 'Validade', 'Responsável', 'Situação', ''];
+        regs.forEach(function (r) {
+          if (!passa(r.funcionario_id, r.obra_id, r.status, r.realizada_em, r.empresa_vinculo_id)) return; n++;
+          tb.appendChild(el('tr', { style: r.situacao === 'CANCELADA' ? 'opacity:.55' : '' }, [el('td', { text: r.funcionario_nome + (r.vigente ? '' : ' (anterior)') }), el('td', { text: r.obra_nome }), el('td', { text: r.tipo_nome }),
+            el('td', { text: r.realizada_em ? dataBR(r.realizada_em) : (r.prevista_em ? 'prevista ' + dataBR(r.prevista_em) : '—') }), el('td', { text: r.validade ? dataBR(r.validade) : (r.realizada_em ? 'sem validade' : '—') }),
+            el('td', { text: r.responsavel || '' }), el('td', {}, [seloInt(r.status)]), el('td', {}, [el('button', { type: 'button', class: 'btn sec min', text: 'Abrir', onclick: function () { detalhe(r.id); } })])]));
+        });
+      }
+      limpar(tabela);
+      tabela.appendChild(el('p', { class: 'nota', text: n + ' linha(s) · funcionários ativos com obra prevista, efetivo nos últimos ' + (cfg.integracao_janela_dias || 30) + ' dias ou integração registrada', style: 'margin-bottom:8px' }));
+      if (!n) tabela.appendChild(el('p', { class: 'msg ok', text: 'Nada encontrado com estes filtros.' }));
+      else tabela.appendChild(el('table', {}, [el('thead', {}, [el('tr', {}, cab.map(function (h) { return el('th', { text: h }); }))]), tb]));
+    }
+    function sugerirValidade(obra, tipo, data) {
+      var e = exig.filter(function (x) { return x.obra_id === obra && x.tipo_id === tipo; })[0], t = tipos.filter(function (x) { return x.id === tipo; })[0];
+      var m = e && e.validade_meses ? e.validade_meses : (t ? t.validade_meses : null);
+      return { meses: m, data: m && data ? somaMeses(data, m) : '' };
+    }
+    function formulario(i, pre) {
+      limpar(painel); pre = pre || {};
+      var ativos = base.funcionarios.filter(function (f) { return f.situacao === 'ativo' || (i && f.id === i.funcionario_id); });
+      var func = selecao([['', '— escolha o funcionário —']].concat(ativos.map(function (f) { return [f.id, f.nome + (f.matricula ? ' (' + f.matricula + ')' : '')]; })), i ? i.funcionario_id : (pre.funcionario_id || ''));
+      var obra = selecao([['', '— obra da integração —']].concat(base.obras.filter(function (o) { return o.situacao === 'ativa' || (i && i.obra_id === o.id) || pre.obra_id === o.id; }).map(function (o) { return [o.id, nomeObra(o)]; })), i ? i.obra_id : (pre.obra_id || ''));
+      var tipo = selecao(tipos.filter(function (t) { return t.ativo || (i && i.tipo_id === t.id); }).map(function (t) { return [t.id, t.nome]; }), i ? i.tipo_id : (pre.tipo_id || (tipos[0] && tipos[0].id)));
+      if (i) { func.disabled = true; obra.disabled = true; tipo.disabled = true; }
+      var info = el('p', { class: 'nota' });
+      var sit = selecao([['REALIZADA', 'Realizada'], ['AGUARDANDO_REALIZACAO', 'Aguardando realização (agendar)']], i ? (i.situacao === 'AGUARDANDO_REALIZACAO' ? 'AGUARDANDO_REALIZACAO' : 'REALIZADA') : 'REALIZADA');
+      var real = el('input', { type: 'date', value: i ? (i.realizada_em || '') : hojeISO(), max: hojeISO() }), prev = el('input', { type: 'date', value: i ? (i.prevista_em || '') : '' });
+      var val = el('input', { type: 'date', value: i ? (i.validade || '') : '' }), valEd = !!i;
+      var resp = el('input', { value: i ? (i.responsavel || '') : '', placeholder: 'Quem ministrou' }), obs = el('input', { value: i ? (i.observacao || '') : '' }), mot = el('input', { placeholder: 'Obrigatório para alterar' });
+      var lReal = el('label', {}, ['Data da integração *', real]), lPrev = el('label', {}, ['Data prevista', prev]), lVal = el('label', {}, ['Validade / próxima reciclagem', val]);
+      function atualiza() {
+        var f = mapaF[func.value], o = mapaO[obra.value], sg = sugerirValidade(obra.value, tipo.value, real.value);
+        info.textContent = (f ? 'Empresa de vínculo: ' + (f.empresa_id && mapaE[f.empresa_id] ? mapaE[f.empresa_id].razao_social : 'não definida') : '') + (o ? ' · Cliente: ' + (o.cliente || o.nome) : '') + ' · Validade configurada: ' + (sg.meses ? sg.meses + ' meses' : 'sem validade');
+        if (!valEd) val.value = sit.value === 'REALIZADA' ? sg.data : '';
+        var ag = sit.value === 'AGUARDANDO_REALIZACAO'; lReal.hidden = ag; lVal.hidden = ag; lPrev.hidden = !ag;
+      }
+      [func, obra, tipo, sit, real].forEach(function (x) { x.addEventListener('change', atualiza); }); val.oninput = function () { valEd = true; };
+      atualiza();
+      var msg = el('p', { class: 'msg er', hidden: true }), salvar = el('button', { type: 'button', class: 'btn', text: i ? 'Salvar alteração' : 'Lançar integração' });
+      var campos = [el('label', { style: 'grid-column:1/-1' }, ['Funcionário *', func]), el('label', {}, ['Obra *', obra]), el('label', {}, ['Tipo de integração *', tipo]), el('label', {}, ['Situação', sit]),
+        lReal, lPrev, lVal, el('label', {}, ['Responsável pela realização', resp]), el('label', {}, ['Observação', obs])];
+      if (i) campos.push(el('label', {}, ['Motivo da alteração *', mot]));
+      painel.appendChild(el('section', { class: 'card', style: 'display:grid;gap:12px' }, [el('h2', { text: i ? 'Alterar integração' : 'Lançar integração' }), info, el('div', { class: 'form' }, campos),
+        el('p', { class: 'nota', text: 'A validade vem da configuração do tipo/obra; corrija se o certificado indicar outra data. Deixe vazia para "sem validade" quando o tipo não tiver prazo. Depois de salvar, anexe o certificado ou a lista de presença.' }),
+        el('div', { class: 'acoes' }, [salvar, el('button', { type: 'button', class: 'btn sec', text: 'Cancelar', onclick: function () { limpar(painel); } })]), msg]));
+      salvar.onclick = async function () {
+        msg.hidden = true;
+        if (!func.value || !obra.value || !tipo.value) { msg.hidden = false; msg.textContent = 'Escolha funcionário, obra e tipo.'; return; }
+        if (sit.value === 'REALIZADA' && !real.value) { msg.hidden = false; msg.textContent = 'Informe a data da integração.'; return; }
+        if (val.value && real.value && sit.value === 'REALIZADA' && val.value < real.value) { msg.hidden = false; msg.textContent = 'A validade não pode ser anterior à integração.'; return; }
+        var ag = sit.value === 'AGUARDANDO_REALIZACAO';
+        var p = { funcionario_id: func.value, obra_id: obra.value, tipo_id: tipo.value, situacao: sit.value, realizada_em: ag ? '' : real.value, prevista_em: ag ? prev.value : '', validade: ag ? '' : val.value, responsavel: resp.value, observacao: obs.value };
+        salvar.disabled = true;
+        try {
+          if (i) { if (!mot.value.trim()) throw new Error('Informe o motivo da alteração.'); await rpc('integracao_atualizar', { p_id: i.id, p: p, p_motivo: mot.value }); toast('Integração alterada.', 'ok'); await carregar(); detalhe(i.id); }
+          else {
+            var dup = regs.filter(function (r) { return r.funcionario_id === p.funcionario_id && r.obra_id === p.obra_id && r.tipo_id === p.tipo_id && r.vigente && (r.status === 'INTEGRADO' || r.status === 'VENCENDO'); })[0];
+            if (dup && !confirm('Já existe integração válida deste tipo nesta obra (até ' + (dup.validade ? dataBR(dup.validade) : 'sem validade') + '). Lançar uma nova (reciclagem)?')) { salvar.disabled = false; return; }
+            var id = await rpc('integracao_registrar', { p: p }); toast(ag ? 'Integração agendada.' : 'Integração lançada. Anexe o comprovante.', 'ok'); await carregar(); detalhe(id); atualizarPendencias();
+          }
+        } catch (e) { msg.hidden = false; msg.textContent = erroTexto(e); } finally { salvar.disabled = false; }
+      };
+      painel.scrollIntoView({ behavior: 'smooth' });
+    }
+    async function detalhe(id) {
+      limpar(painel);
+      var r = regs.filter(function (x) { return x.id === id; })[0]; if (!r) return;
+      var evs = await consulta(sb.from('integracoes_eventos').select('tipo,detalhe,em,por_nome').eq('integracao_id', id).order('em', { ascending: false }));
+      var o = mapaO[r.obra_id] || {};
+      var box = el('section', { class: 'card', style: 'display:grid;gap:8px' }, [el('h2', { text: r.tipo_nome + ' — ' + r.funcionario_nome }), el('div', { class: 'acoes' }, [seloInt(r.status), el('span', { class: 'nota', text: r.vigente ? 'registro vigente desta obra/tipo' : 'registro anterior (histórico)' })])]);
+      [['Obra', nomeObra(o)], ['Cliente', o.cliente || o.nome], ['Empresa de vínculo (no lançamento)', r.empresa_vinculo_nome], ['Realizada em', r.realizada_em ? dataBR(r.realizada_em) : null], ['Prevista para', r.prevista_em ? dataBR(r.prevista_em) : null],
+        ['Validade', r.realizada_em ? (r.validade ? dataBR(r.validade) + (r.validade_origem === 'padrao' ? ' (prazo configurado)' : '') : 'sem validade') : null], ['Responsável', r.responsavel], ['Observação', r.observacao], ['Lançado por', r.registrado_por_nome], ['Cancelamento', r.cancelado_motivo]]
+        .forEach(function (k) { if (k[1]) box.appendChild(el('p', {}, [el('b', { text: k[0] + ': ' }), document.createTextNode(k[1])])); });
+      var acoes = el('div', { class: 'acoes' });
+      if (r.anexo_path) acoes.appendChild(el('button', { type: 'button', class: 'btn sec min', text: 'Abrir comprovante', onclick: function () { abrirAnexo(r.anexo_path, 'sesmt-arquivos'); } }));
+      if (r.situacao !== 'CANCELADA') {
+        var inp = el('input', { type: 'file', accept: 'image/*,application/pdf', hidden: true });
+        var bAn = el('button', { type: 'button', class: 'btn sec min', text: r.anexo_path ? 'Substituir comprovante' : 'Anexar certificado / lista de presença', onclick: function () { inp.click(); } });
+        inp.onchange = async function () {
+          var arq = inp.files[0]; if (!arq) return; bAn.disabled = true; bAn.textContent = 'Enviando…';
+          try {
+            var blob = /^image\//.test(arq.type) ? await reduzirImagem(arq, 1800, 0.82) : arq;
+            if (blob.size > 5 * 1024 * 1024) throw new Error('Arquivo maior que 5 MB.');
+            var caminho = 'integracao/' + r.id + '/' + Date.now() + '.' + (blob.type === 'application/pdf' ? 'pdf' : 'jpg');
+            var up = await sb.storage.from('sesmt-arquivos').upload(caminho, blob, { contentType: blob.type, upsert: false }); if (up.error) throw up.error;
+            await rpc('integracao_anexar', { p_id: r.id, p_path: caminho }); toast('Comprovante anexado.', 'ok'); await carregar(); detalhe(r.id); atualizarPendencias();
+          } catch (e) { toast(erroTexto(e), 'er'); bAn.disabled = false; bAn.textContent = 'Anexar certificado / lista de presença'; }
+        };
+        acoes.appendChild(bAn); acoes.appendChild(inp);
+        acoes.appendChild(el('button', { type: 'button', class: 'btn sec min', text: r.situacao === 'AGUARDANDO_REALIZACAO' ? 'Registrar realização' : 'Alterar', onclick: function () { formulario(r); } }));
+        acoes.appendChild(el('button', { type: 'button', class: 'btn perigo min', text: 'Cancelar registro', onclick: async function () {
+          var m = prompt('Motivo do cancelamento (o registro é preservado no histórico):'); if (!m) return;
+          try { await rpc('integracao_cancelar', { p_id: r.id, p_motivo: m }); toast('Registro cancelado.', 'ok'); await carregar(); detalhe(r.id); atualizarPendencias(); } catch (e) { toast(erroTexto(e), 'er'); }
+        } }));
+      }
+      acoes.appendChild(el('button', { type: 'button', class: 'btn sec min', text: 'Fechar', onclick: function () { limpar(painel); } }));
+      box.appendChild(acoes);
+      box.appendChild(el('h2', { text: 'Histórico', style: 'font-size:15px' }));
+      evs.forEach(function (e) { box.appendChild(el('p', { class: 'nota', text: dataHoraBR(e.em) + ' · ' + e.tipo + ' · ' + (e.detalhe || '') + ' · ' + (e.por_nome || '') })); });
+      painel.appendChild(box); box.scrollIntoView({ behavior: 'smooth' });
+    }
+    function configuracao() {
+      limpar(painel);
+      var box = el('section', { class: 'card', style: 'display:grid;gap:14px' }, [el('h2', { text: 'Tipos de integração' }), el('p', { class: 'nota', text: 'Validade em meses (vazio = sem validade). "Exigida em todas as obras" vale para qualquer obra, salvo dispensa na obra.' })]);
+      var tbT = el('tbody');
+      tipos.forEach(function (t) {
+        var v = el('input', { type: 'number', min: '1', max: '120', value: t.validade_meses || '', style: 'max-width:110px' }), td = el('input', { type: 'checkbox', style: 'width:22px;height:22px;min-height:0' }), at = el('input', { type: 'checkbox', style: 'width:22px;height:22px;min-height:0' });
+        td.checked = t.exigida_em_todas_obras; at.checked = t.ativo;
+        tbT.appendChild(el('tr', {}, [el('td', { text: t.nome }), el('td', {}, [v]), el('td', {}, [td]), el('td', {}, [at]), el('td', {}, [el('button', { type: 'button', class: 'btn sec min', text: 'Salvar', onclick: async function () {
+          try { await consulta(sb.from('integracao_tipos').update({ validade_meses: v.value ? Number(v.value) : null, exigida_em_todas_obras: td.checked, ativo: at.checked }).eq('id', t.id)); toast('Tipo atualizado. Lançamentos anteriores mantêm a validade registrada.', 'ok'); await carregar(); } catch (e) { toast(erroTexto(e), 'er'); }
+        } })])]));
+      });
+      var nNome = el('input', { placeholder: 'Ex.: Integração do cliente / NR-35 da obra' }), nVal = el('input', { type: 'number', min: '1', max: '120', placeholder: 'meses' }), nTodas = el('input', { type: 'checkbox', style: 'width:22px;height:22px;min-height:0' });
+      tbT.appendChild(el('tr', {}, [el('td', {}, [nNome]), el('td', {}, [nVal]), el('td', {}, [nTodas]), el('td', { text: '' }), el('td', {}, [el('button', { type: 'button', class: 'btn min', text: 'Adicionar', onclick: async function () {
+        if (!nNome.value.trim()) { toast('Informe o nome do tipo.', 'er'); return; }
+        try { await consulta(sb.from('integracao_tipos').insert({ nome: nNome.value.trim(), validade_meses: nVal.value ? Number(nVal.value) : null, exigida_em_todas_obras: nTodas.checked })); toast('Tipo cadastrado.', 'ok'); await carregar(); configuracao(); } catch (e) { toast(erroTexto(e), 'er'); }
+      } })])]));
+      box.appendChild(el('div', { class: 'tw' }, [el('table', {}, [el('thead', {}, [el('tr', {}, ['Tipo', 'Validade (meses)', 'Todas as obras', 'Ativo', ''].map(function (h) { return el('th', { text: h }); }))]), tbT])]));
+      var obS = selecao([['', '— escolha a obra —']].concat(base.obras.filter(function (o) { return o.situacao === 'ativa'; }).map(function (o) { return [o.id, nomeObra(o)]; })), ''), exBox = el('div');
+      box.appendChild(el('h2', { text: 'Exigências por obra' })); box.appendChild(el('label', { style: 'max-width:420px' }, ['Obra', obS])); box.appendChild(exBox);
+      obS.onchange = function () {
+        limpar(exBox); if (!obS.value) return;
+        var tb = el('tbody');
+        tipos.filter(function (t) { return t.ativo; }).forEach(function (t) {
+          var e = exig.filter(function (x) { return x.obra_id === obS.value && x.tipo_id === t.id; })[0];
+          var exige = t.exigida_em_todas_obras ? !(e && e.dispensada) : !!(e && !e.dispensada);
+          var ck = el('input', { type: 'checkbox', style: 'width:22px;height:22px;min-height:0' }); ck.checked = exige;
+          var v = el('input', { type: 'number', min: '1', max: '120', value: e && e.validade_meses ? e.validade_meses : '', placeholder: t.validade_meses ? String(t.validade_meses) + ' (do tipo)' : 'sem validade', style: 'max-width:150px' });
+          tb.appendChild(el('tr', {}, [el('td', { text: t.nome }), el('td', {}, [ck]), el('td', {}, [v]), el('td', {}, [el('button', { type: 'button', class: 'btn sec min', text: 'Salvar', onclick: async function () {
+            var linha = { obra_id: obS.value, tipo_id: t.id, validade_meses: v.value ? Number(v.value) : null, dispensada: t.exigida_em_todas_obras ? !ck.checked : !ck.checked };
+            try {
+              if (e) await consulta(sb.from('obra_integracoes_exigidas').update({ validade_meses: linha.validade_meses, dispensada: linha.dispensada }).eq('obra_id', obS.value).eq('tipo_id', t.id));
+              else await consulta(sb.from('obra_integracoes_exigidas').insert(linha));
+              toast('Exigência da obra salva.', 'ok'); await carregar(); obS.onchange(); atualizarPendencias();
+            } catch (x) { toast(erroTexto(x), 'er'); }
+          } })])]));
+        });
+        exBox.appendChild(el('div', { class: 'tw' }, [el('table', {}, [el('thead', {}, [el('tr', {}, ['Tipo', 'Exigida nesta obra', 'Validade nesta obra (meses)', ''].map(function (h) { return el('th', { text: h }); }))]), tb])]));
+      };
+      box.appendChild(el('button', { type: 'button', class: 'btn sec', text: 'Fechar', style: 'justify-self:start', onclick: function () { limpar(painel); } }));
+      painel.appendChild(box); box.scrollIntoView({ behavior: 'smooth' });
+    }
+    busca.oninput = pintar; [modo, fSt, fEmp, fObra, fCli, fDe, fAte].forEach(function (x) { x.onchange = function () { if (x === fSt) S.intFiltro = fSt.value; pintar(); }; });
+    bNovo.onclick = function () { formulario(null); }; bCfg.onclick = configuracao;
     await carregar();
   }
 
