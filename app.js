@@ -1918,7 +1918,7 @@
       else tabela.appendChild(el('table', {}, [el('thead', {}, [el('tr', {}, cab.map(function (h) { return el('th', { text: h }); }))]), tb]));
     }
     function sugerirValidade(obra, tipo, data) {
-      var e = exig.filter(function (x) { return x.obra_id === obra && x.tipo_id === tipo; })[0], t = tipos.filter(function (x) { return x.id === tipo; })[0];
+      var e = obra ? exig.filter(function (x) { return x.obra_id === obra && x.tipo_id === tipo; })[0] : null, t = tipos.filter(function (x) { return x.id === tipo; })[0];
       var m = e && e.validade_meses ? e.validade_meses : (t ? t.validade_meses : null);
       return { meses: m, data: m && data ? somaMeses(data, m) : '' };
     }
@@ -1926,46 +1926,124 @@
       limpar(painel); pre = pre || {};
       var ativos = base.funcionarios.filter(function (f) { return f.situacao === 'ativo' || (i && f.id === i.funcionario_id); });
       var func = selecao([['', '— escolha o funcionário —']].concat(ativos.map(function (f) { return [f.id, f.nome + (f.matricula ? ' (' + f.matricula + ')' : '')]; })), i ? i.funcionario_id : (pre.funcionario_id || ''));
-      var obra = selecao([['', '— obra da integração —']].concat(base.obras.filter(function (o) { return o.situacao === 'ativa' || (i && i.obra_id === o.id) || pre.obra_id === o.id; }).map(function (o) { return [o.id, nomeObra(o)]; })), i ? i.obra_id : (pre.obra_id || ''));
+      var obrasAtivas = base.obras.filter(function (o) { return o.situacao === 'ativa' || (i && i.obra_id === o.id) || pre.obra_id === o.id; });
+      var obra = selecao([['', '— obra da integração —']].concat(obrasAtivas.map(function (o) { return [o.id, nomeObra(o)]; })), i ? i.obra_id : (pre.obra_id || ''));
       var tipo = selecao(tipos.filter(function (t) { return t.ativo || (i && i.tipo_id === t.id); }).map(function (t) { return [t.id, t.nome]; }), i ? i.tipo_id : (pre.tipo_id || (tipos[0] && tipos[0].id)));
       if (i) { func.disabled = true; obra.disabled = true; tipo.disabled = true; }
+      // Modalidade (só no lançamento novo): individual ou várias obras
+      var modal = el('div', { class: 'modo', role: 'group', 'aria-label': 'Modalidade do lançamento' });
+      var bInd = el('button', { type: 'button', 'aria-pressed': 'true', text: 'Individual (uma obra)' }), bMul = el('button', { type: 'button', 'aria-pressed': 'false', text: 'Várias obras' });
+      modal.appendChild(bInd); modal.appendChild(bMul);
+      var multi = false, marcadas = {}, listaObras = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px;max-height:340px;overflow:auto;padding:4px' });
+      var buscaObra = el('input', { type: 'search', placeholder: 'Filtrar obras' }), contSel = el('span', { class: 'nota' });
+      var blocoMulti = el('div', { style: 'display:grid;gap:8px', hidden: true }, [el('div', { class: 'acoes', style: 'align-items:center' }, [el('label', { style: 'flex:1;min-width:200px' }, ['Obras em que o funcionário fez a integração', buscaObra]), contSel,
+        el('button', { type: 'button', class: 'btn sec min', text: 'Limpar seleção', onclick: function () { marcadas = {}; pintarObras(); } })]), listaObras]);
+      var lObra = el('label', {}, ['Obra *', obra]);
       var info = el('p', { class: 'nota' });
       var sit = selecao([['REALIZADA', 'Realizada'], ['AGUARDANDO_REALIZACAO', 'Aguardando realização (agendar)']], i ? (i.situacao === 'AGUARDANDO_REALIZACAO' ? 'AGUARDANDO_REALIZACAO' : 'REALIZADA') : 'REALIZADA');
       var real = el('input', { type: 'date', value: i ? (i.realizada_em || '') : hojeISO(), max: hojeISO() }), prev = el('input', { type: 'date', value: i ? (i.prevista_em || '') : '' });
       var val = el('input', { type: 'date', value: i ? (i.validade || '') : '' }), valEd = !!i;
       var resp = el('input', { value: i ? (i.responsavel || '') : '', placeholder: 'Quem ministrou' }), obs = el('input', { value: i ? (i.observacao || '') : '' }), mot = el('input', { placeholder: 'Obrigatório para alterar' });
-      var lReal = el('label', {}, ['Data da integração *', real]), lPrev = el('label', {}, ['Data prevista', prev]), lVal = el('label', {}, ['Validade / próxima reciclagem', val]);
-      function atualiza() {
-        var f = mapaF[func.value], o = mapaO[obra.value], sg = sugerirValidade(obra.value, tipo.value, real.value);
-        info.textContent = (f ? 'Empresa de vínculo: ' + (f.empresa_id && mapaE[f.empresa_id] ? mapaE[f.empresa_id].razao_social : 'não definida') : '') + (o ? ' · Cliente: ' + (o.cliente || o.nome) : '') + ' · Validade configurada: ' + (sg.meses ? sg.meses + ' meses' : 'sem validade');
-        if (!valEd) val.value = sit.value === 'REALIZADA' ? sg.data : '';
-        var ag = sit.value === 'AGUARDANDO_REALIZACAO'; lReal.hidden = ag; lVal.hidden = ag; lPrev.hidden = !ag;
+      var arq = el('input', { type: 'file', accept: 'image/*,application/pdf', style: 'min-height:0;padding:8px' });
+      var lReal = el('label', {}, ['Data da integração *', real]), lPrev = el('label', {}, ['Data prevista', prev]), lVal = el('label', {}, ['Validade / próxima reciclagem', val]), lArq = el('label', {}, ['Comprovante (certificado ou lista de presença)', arq]);
+      // registros já existentes do funcionário para o tipo, por obra
+      function existentes(fid, tid) { var m = {}; regs.forEach(function (r) { if (r.funcionario_id === fid && r.tipo_id === tid && r.situacao !== 'CANCELADA') (m[r.obra_id] = m[r.obra_id] || []).push(r); }); return m; }
+      function conflito(lista, data, ag) { // exata (bloqueia) ou válida no período (avisa)
+        if (!lista) return null;
+        var ex = lista.filter(function (r) { return ag ? r.situacao === 'AGUARDANDO_REALIZACAO' : r.realizada_em === data; })[0];
+        if (ex) return { tipo: 'exata', r: ex };
+        var vig = lista.filter(function (r) { return r.vigente && !ag && r.realizada_em && r.realizada_em <= data && (!r.validade || r.validade >= data); })[0];
+        return vig ? { tipo: 'periodo', r: vig } : null;
       }
-      [func, obra, tipo, sit, real].forEach(function (x) { x.addEventListener('change', atualiza); }); val.oninput = function () { valEd = true; };
-      atualiza();
-      var msg = el('p', { class: 'msg er', hidden: true }), salvar = el('button', { type: 'button', class: 'btn', text: i ? 'Salvar alteração' : 'Lançar integração' });
-      var campos = [el('label', { style: 'grid-column:1/-1' }, ['Funcionário *', func]), el('label', {}, ['Obra *', obra]), el('label', {}, ['Tipo de integração *', tipo]), el('label', {}, ['Situação', sit]),
-        lReal, lPrev, lVal, el('label', {}, ['Responsável pela realização', resp]), el('label', {}, ['Observação', obs])];
+      function pintarObras() {
+        limpar(listaObras);
+        var ex = existentes(func.value, tipo.value), t = chave(buscaObra.value), ag = sit.value === 'AGUARDANDO_REALIZACAO';
+        obrasAtivas.forEach(function (o) {
+          if (t && chave(nomeObra(o) + ' ' + (o.cliente || '')).indexOf(t) < 0 && !marcadas[o.id]) return;
+          var cf = func.value ? conflito(ex[o.id], real.value, ag) : null;
+          var ck = el('input', { type: 'checkbox', style: 'width:22px;height:22px;min-height:0;flex:none' }); ck.checked = !!marcadas[o.id];
+          if (cf && cf.tipo === 'exata') { ck.disabled = true; ck.checked = false; delete marcadas[o.id]; }
+          ck.onchange = function () { if (ck.checked) marcadas[o.id] = 1; else delete marcadas[o.id]; contar(); };
+          var aviso = cf ? el('span', { class: 'selo ' + (cf.tipo === 'exata' ? 'er' : 'av'), text: cf.tipo === 'exata' ? 'Já lançada nesta data' : 'Válida até ' + (cf.r.validade ? dataBR(cf.r.validade) : 'sem validade') }) : null;
+          var ver = cf ? el('button', { type: 'button', class: 'btn sec min', text: 'Revisar', onclick: function () { detalhe(cf.r.id); } }) : null;
+          listaObras.appendChild(el('div', { style: 'display:flex;align-items:center;gap:10px;border:1px solid var(--bd);border-radius:10px;padding:8px 10px;background:var(--card)' },
+            [el('label', { style: 'flex-direction:row;align-items:center;gap:10px;flex:1;cursor:pointer;font-weight:500' }, [ck, el('span', {}, [el('span', { text: nomeObra(o), style: 'display:block;color:var(--tx)' }), o.cliente ? el('small', { class: 'nota', text: 'Cliente: ' + o.cliente }) : null])]), aviso, ver]));
+        });
+        contar();
+      }
+      function contar() { var n = Object.keys(marcadas).length; contSel.textContent = n + ' obra(s) selecionada(s)'; }
+      function setModo(m) { multi = m; bInd.setAttribute('aria-pressed', m ? 'false' : 'true'); bMul.setAttribute('aria-pressed', m ? 'true' : 'false'); blocoMulti.hidden = !m; lObra.hidden = m; atualiza(); if (m) pintarObras(); }
+      bInd.onclick = function () { setModo(false); }; bMul.onclick = function () { if (obra.value) marcadas[obra.value] = 1; setModo(true); };
+      function atualiza() {
+        var f = mapaF[func.value], o = mapaO[obra.value], sg = sugerirValidade(multi ? null : obra.value, tipo.value, real.value);
+        info.textContent = (f ? 'Empresa de vínculo: ' + (f.empresa_id && mapaE[f.empresa_id] ? mapaE[f.empresa_id].razao_social : 'não definida') : '') + (!multi && o ? ' · Cliente: ' + (o.cliente || o.nome) : '') +
+          ' · Validade configurada' + (multi ? ' (por obra; pode variar)' : '') + ': ' + (sg.meses ? sg.meses + ' meses' : 'sem validade');
+        if (!valEd) val.value = sit.value === 'REALIZADA' && !multi ? sg.data : '';
+        var ag = sit.value === 'AGUARDANDO_REALIZACAO'; lReal.hidden = ag; lVal.hidden = ag; lPrev.hidden = !ag; lArq.hidden = ag || !!i;
+        if (multi) pintarObras();
+      }
+      [func, obra, tipo, sit, real].forEach(function (x) { x.addEventListener('change', atualiza); }); val.oninput = function () { valEd = true; }; buscaObra.oninput = pintarObras;
+      var msg = el('p', { class: 'msg er', hidden: true }), salvar = el('button', { type: 'button', class: 'btn', text: i ? 'Salvar alteração' : 'Lançar integração' }), confBox = el('div');
+      var campos = [el('label', { style: 'grid-column:1/-1' }, ['Funcionário *', func]), lObra, el('label', {}, ['Tipo de integração *', tipo]), el('label', {}, ['Situação', sit]),
+        lReal, lPrev, lVal, el('label', {}, ['Responsável pela realização', resp]), el('label', {}, ['Observação', obs]), lArq];
       if (i) campos.push(el('label', {}, ['Motivo da alteração *', mot]));
-      painel.appendChild(el('section', { class: 'card', style: 'display:grid;gap:12px' }, [el('h2', { text: i ? 'Alterar integração' : 'Lançar integração' }), info, el('div', { class: 'form' }, campos),
-        el('p', { class: 'nota', text: 'A validade vem da configuração do tipo/obra; corrija se o certificado indicar outra data. Deixe vazia para "sem validade" quando o tipo não tiver prazo. Depois de salvar, anexe o certificado ou a lista de presença.' }),
-        el('div', { class: 'acoes' }, [salvar, el('button', { type: 'button', class: 'btn sec', text: 'Cancelar', onclick: function () { limpar(painel); } })]), msg]));
+      var filhos = [el('h2', { text: i ? 'Alterar integração' : 'Lançar integração' })];
+      if (!i) filhos.push(el('div', { style: 'display:grid;gap:6px' }, [el('span', { style: 'font-size:13px;font-weight:600;color:var(--tx2)', text: 'Modalidade do lançamento' }), modal]));
+      filhos = filhos.concat([info, el('div', { class: 'form' }, campos), blocoMulti,
+        el('p', { class: 'nota', text: multi ? 'Os dados acima são registrados uma vez e geram um registro independente para cada obra marcada.' : 'A validade vem da configuração do tipo/obra; corrija se o certificado indicar outra data. Deixe vazia para "sem validade" quando o tipo não tiver prazo.' }),
+        confBox, el('div', { class: 'acoes' }, [salvar, el('button', { type: 'button', class: 'btn sec', text: 'Cancelar', onclick: function () { limpar(painel); } })]), msg]);
+      painel.appendChild(el('section', { class: 'card', style: 'display:grid;gap:12px' }, filhos));
+      atualiza(); if (pre.multi) setModo(true);
+      async function anexarEm(ids) {
+        var a = arq.files && arq.files[0]; if (!a || !ids.length) return 0;
+        var blob = /^image\//.test(a.type) ? await reduzirImagem(a, 1800, 0.82) : a;
+        if (blob.size > 5 * 1024 * 1024) throw new Error('Comprovante maior que 5 MB: os registros foram salvos; anexe um arquivo menor em cada um.');
+        for (var k = 0; k < ids.length; k++) {
+          var caminho = 'integracao/' + ids[k] + '/' + Date.now() + '.' + (blob.type === 'application/pdf' ? 'pdf' : 'jpg');
+          var up = await sb.storage.from('sesmt-arquivos').upload(caminho, blob, { contentType: blob.type, upsert: false }); if (up.error) throw up.error;
+          await rpc('integracao_anexar', { p_id: ids[k], p_path: caminho });
+        }
+        return ids.length;
+      }
       salvar.onclick = async function () {
         msg.hidden = true;
-        if (!func.value || !obra.value || !tipo.value) { msg.hidden = false; msg.textContent = 'Escolha funcionário, obra e tipo.'; return; }
-        if (sit.value === 'REALIZADA' && !real.value) { msg.hidden = false; msg.textContent = 'Informe a data da integração.'; return; }
-        if (val.value && real.value && sit.value === 'REALIZADA' && val.value < real.value) { msg.hidden = false; msg.textContent = 'A validade não pode ser anterior à integração.'; return; }
         var ag = sit.value === 'AGUARDANDO_REALIZACAO';
-        var p = { funcionario_id: func.value, obra_id: obra.value, tipo_id: tipo.value, situacao: sit.value, realizada_em: ag ? '' : real.value, prevista_em: ag ? prev.value : '', validade: ag ? '' : val.value, responsavel: resp.value, observacao: obs.value };
-        salvar.disabled = true;
-        try {
-          if (i) { if (!mot.value.trim()) throw new Error('Informe o motivo da alteração.'); await rpc('integracao_atualizar', { p_id: i.id, p: p, p_motivo: mot.value }); toast('Integração alterada.', 'ok'); await carregar(); detalhe(i.id); }
-          else {
-            var dup = regs.filter(function (r) { return r.funcionario_id === p.funcionario_id && r.obra_id === p.obra_id && r.tipo_id === p.tipo_id && r.vigente && (r.status === 'INTEGRADO' || r.status === 'VENCENDO'); })[0];
-            if (dup && !confirm('Já existe integração válida deste tipo nesta obra (até ' + (dup.validade ? dataBR(dup.validade) : 'sem validade') + '). Lançar uma nova (reciclagem)?')) { salvar.disabled = false; return; }
-            var id = await rpc('integracao_registrar', { p: p }); toast(ag ? 'Integração agendada.' : 'Integração lançada. Anexe o comprovante.', 'ok'); await carregar(); detalhe(id); atualizarPendencias();
-          }
-        } catch (e) { msg.hidden = false; msg.textContent = erroTexto(e); } finally { salvar.disabled = false; }
+        var obrasSel = multi ? Object.keys(marcadas) : (obra.value ? [obra.value] : []);
+        if (!func.value || !tipo.value || !obrasSel.length) { msg.hidden = false; msg.textContent = multi ? 'Escolha o funcionário, o tipo e marque ao menos uma obra.' : 'Escolha funcionário, obra e tipo.'; return; }
+        if (!ag && !real.value) { msg.hidden = false; msg.textContent = 'Informe a data da integração.'; return; }
+        if (val.value && real.value && !ag && val.value < real.value) { msg.hidden = false; msg.textContent = 'A validade não pode ser anterior à integração.'; return; }
+        var p = { funcionario_id: func.value, tipo_id: tipo.value, situacao: sit.value, realizada_em: ag ? '' : real.value, prevista_em: ag ? prev.value : '', validade: ag ? '' : val.value, responsavel: resp.value, observacao: obs.value };
+        if (i) {
+          salvar.disabled = true;
+          try { if (!mot.value.trim()) throw new Error('Informe o motivo da alteração.'); await rpc('integracao_atualizar', { p_id: i.id, p: p, p_motivo: mot.value }); toast('Integração alterada.', 'ok'); await carregar(); detalhe(i.id); }
+          catch (e) { msg.hidden = false; msg.textContent = erroTexto(e); } finally { salvar.disabled = false; }
+          return;
+        }
+        // Conferência antes de salvar: relação das obras, duplicidades e integrações ainda válidas
+        var ex = existentes(func.value, tipo.value), exatas = [], periodo = [];
+        obrasSel.forEach(function (oid) { var cf = conflito(ex[oid], real.value, ag); if (cf && cf.tipo === 'exata') exatas.push(cf); else if (cf) periodo.push(cf); });
+        if (exatas.length) { msg.hidden = false; msg.textContent = 'Já existe integração lançada nesta data em: ' + exatas.map(function (c) { return c.r.obra_nome; }).join(', ') + '. Revise o registro existente (nada foi alterado).'; return; }
+        limpar(confBox);
+        var f = mapaF[func.value], tp = tipos.filter(function (t) { return t.id === tipo.value; })[0];
+        var ul = el('ul', { style: 'margin:0;padding-left:20px;display:grid;gap:4px' });
+        obrasSel.forEach(function (oid) { var cf = periodo.filter(function (c) { return c.r.obra_id === oid; })[0], sg = sugerirValidade(oid, tipo.value, real.value);
+          ul.appendChild(el('li', {}, [el('b', { text: nomeObra(mapaO[oid]), style: 'font-weight:600' }), el('span', { class: 'nota', text: ag ? ' · aguardando realização' : ' · validade ' + (val.value ? dataBR(val.value) : (sg.data ? dataBR(sg.data) + ' (configurada)' : 'sem validade')) + (cf ? ' · ATENÇÃO: já há integração válida até ' + (cf.r.validade ? dataBR(cf.r.validade) : 'sem validade') + ' (será registrada como reciclagem; a anterior fica no histórico)' : '') })])); });
+        var ok = el('button', { type: 'button', class: 'btn', text: 'Confirmar ' + obrasSel.length + ' registro(s)' });
+        confBox.appendChild(el('div', { class: 'msg ' + (periodo.length ? 'av' : 'ok'), style: 'display:grid;gap:8px' }, [
+          el('b', { text: 'Confirme: ' + (f ? f.nome : '') + ' · ' + (tp ? tp.nome : '') + (ag ? ' · aguardando realização' : ' · ' + dataBR(real.value)) + ' — ' + obrasSel.length + ' obra(s):' }), ul,
+          el('div', { class: 'acoes' }, [ok, el('button', { type: 'button', class: 'btn sec min', text: 'Revisar seleção', onclick: function () { limpar(confBox); } })])]));
+        confBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        ok.onclick = async function () {
+          ok.disabled = true; salvar.disabled = true;
+          try {
+            var ids = obrasSel.length === 1 && !multi ? [await rpc('integracao_registrar', { p: Object.assign({ obra_id: obrasSel[0] }, p) })] : await rpc('integracao_registrar_lote', { p: p, p_obras: obrasSel });
+            var nAn = 0, avisoAn = '';
+            try { nAn = await anexarEm(ids); } catch (e2) { avisoAn = ' ' + erroTexto(e2); }
+            toast(ids.length + ' registro(s) de integração salvo(s)' + (nAn ? ', com comprovante' : '') + '.' + avisoAn, avisoAn ? 'av' : 'ok');
+            await carregar(); atualizarPendencias();
+            if (ids.length === 1) detalhe(ids[0]); else { limpar(painel); modo.value = 'hist'; busca.value = f ? f.nome : ''; pintar(); }
+          } catch (e) { msg.hidden = false; msg.textContent = erroTexto(e); ok.disabled = false; } finally { salvar.disabled = false; }
+        };
       };
       painel.scrollIntoView({ behavior: 'smooth' });
     }
@@ -1995,6 +2073,7 @@
         };
         acoes.appendChild(bAn); acoes.appendChild(inp);
         acoes.appendChild(el('button', { type: 'button', class: 'btn sec min', text: r.situacao === 'AGUARDANDO_REALIZACAO' ? 'Registrar realização' : 'Alterar', onclick: function () { formulario(r); } }));
+        acoes.appendChild(el('button', { type: 'button', class: 'btn sec min', text: 'Lançar em outras obras', onclick: function () { formulario(null, { funcionario_id: r.funcionario_id, tipo_id: r.tipo_id, multi: true }); } }));
         acoes.appendChild(el('button', { type: 'button', class: 'btn perigo min', text: 'Cancelar registro', onclick: async function () {
           var m = prompt('Motivo do cancelamento (o registro é preservado no histórico):'); if (!m) return;
           try { await rpc('integracao_cancelar', { p_id: r.id, p_motivo: m }); toast('Registro cancelado.', 'ok'); await carregar(); detalhe(r.id); atualizarPendencias(); } catch (e) { toast(erroTexto(e), 'er'); }
