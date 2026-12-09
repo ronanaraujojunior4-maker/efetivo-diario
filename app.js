@@ -820,9 +820,21 @@
         vincs.forEach(function (v) { box.appendChild(el('p', { class: 'nota', text: dataBR(v.data_mudanca) + ': ' + (v.empresa_anterior_id ? nomeEmp(v.empresa_anterior_id) : 'sem empresa') + ' → ' + nomeEmp(v.empresa_nova_id) + (v.observacao ? ' · ' + v.observacao : '') + ' · por ' + (v.registrado_por_nome || '—') + ' em ' + dataHoraBR(v.registrado_em) })); });
       }
       if (pode('contratos.ver')) {
-        var cts = await consulta(sb.from('contratos_situacao').select('admissao,periodo1_dias,periodo2_dias,vencimento1,vencimento2,situacao').eq('funcionario_id', f.id).order('admissao', { ascending: false }));
-        box.appendChild(el('h2', { text: 'Contratos de trabalho (' + cts.length + ')', style: 'font-size:15px;margin:8px 0 4px' }));
-        cts.forEach(function (k) { box.appendChild(el('p', { class: 'nota', text: 'Admissão ' + dataBR(k.admissao) + ' · ' + k.periodo1_dias + (k.periodo2_dias ? ' + ' + k.periodo2_dias : '') + ' dias · venc. ' + dataBR(k.vencimento1) + (k.vencimento2 ? ' / prorrogação ' + dataBR(k.vencimento2) : '') + ' · ' + (ROT_SIT_CONTRATO[k.situacao] || k.situacao) })); });
+        var cts = await consulta(sb.from('contratos_situacao').select('*').eq('funcionario_id', f.id).order('criado_em', { ascending: false }));
+        var evsC = cts.length ? await consulta(sb.from('contratos_eventos').select('contrato_id,tipo,detalhe,em,por_nome').in('contrato_id', cts.map(function (k) { return k.id; })).order('em', { ascending: false })) : [];
+        box.appendChild(el('h2', { text: 'Histórico de contratos (' + cts.length + ')', style: 'font-size:15px;margin:8px 0 4px' }));
+        if (!cts.length) box.appendChild(el('p', { class: 'nota', text: 'Nenhum contrato registrado.' }));
+        cts.forEach(function (k) {
+          var stx = ROT_SIT_CONTRATO[k.situacao] || k.situacao, card = el('div', { style: 'border:1px solid var(--bd);border-radius:12px;padding:10px 12px;display:grid;gap:8px' });
+          card.appendChild(el('div', { class: 'acoes', style: 'align-items:center' }, [el('b', { text: ROT_TIPO_CONTRATO[k.tipo] || k.tipo }), el('span', { class: 'selo ' + (['VIGENTE', 'EFETIVADO', 'EM_EXPERIENCIA', 'PRORROGADO'].indexOf(k.situacao) >= 0 ? 'ok' : k.situacao === 'AGUARDANDO_EFETIVACAO' || k.situacao === 'PENDENTE_DECISAO' ? 'av' : 'ne'), text: stx })]));
+          card.appendChild(el('p', { class: 'nota', text: resumoContrato(k) + (k.objeto ? ' · objeto: ' + k.objeto : '') + (k.decisao_por_nome ? ' · última decisão: ' + k.decisao_por_nome + ' em ' + dataHoraBR(k.decisao_em) : '') }));
+          var evk = evsC.filter(function (e) { return e.contrato_id === k.id; });
+          if (evk.length) card.appendChild(el('details', {}, [el('summary', { text: 'Alterações e justificativas (' + evk.length + ')', style: 'font-size:13px;color:var(--azul)' }),
+            el('div', { style: 'display:grid;gap:4px;margin-top:6px' }, evk.map(function (e) { return el('p', { class: 'nota', text: dataHoraBR(e.em) + ' · ' + e.tipo + ' · ' + (e.detalhe || '') + ' · ' + (e.por_nome || '') }); }))]));
+          var pk = painelAcoesContrato(Object.assign({ funcionario_nome: f.nome }, k), async function () { await historico(f); });
+          if (pk) card.appendChild(pk);
+          box.appendChild(card);
+        });
       }
       if (pode('integracao.situacao') || pode('sesmt.integracao')) {
         box.appendChild(el('h2', { text: 'Integrações e liberações', style: 'font-size:15px;margin:8px 0 4px' }));
@@ -1000,8 +1012,77 @@
     await carregar();
   }
 
+  /* ================= CONTRATOS: ações de controle (prorrogação legal, Obra Certa, correções) — regras conferidas no banco ================= */
+  var ROT_TIPO_CONTRATO = { EXPERIENCIA: 'Experiência', OBRA_CERTA: 'Obra Certa' };
+  function resumoContrato(k) {
+    if (k.tipo === 'OBRA_CERTA') return 'Obra Certa · início ' + dataBR(k.inicio) + (k.termino ? ' · término ' + dataBR(k.termino) : k.termino_previsto ? ' · previsão ' + dataBR(k.termino_previsto) : ' · sem previsão de término') + (k.obra_nome ? ' · obra ' + k.obra_nome : '');
+    return 'Experiência · admissão ' + dataBR(k.admissao) + ' · ' + k.periodo1_dias + (k.periodo2_dias ? ' + ' + k.periodo2_dias : '') + ' dias · venc. ' + dataBR(k.vencimento1) + (k.vencimento2 ? ' / prorrogação ' + dataBR(k.vencimento2) : '') + (k.termino ? ' · término ' + dataBR(k.termino) : '');
+  }
+  function painelAcoesContrato(x, aoConcluir) {
+    if (!pode('contratos.gerir')) return null;
+    var hojeI = hojeISO(), box = el('div', { style: 'display:grid;gap:10px' }), obras = ((S.cache.base || {}).obras || []).filter(function (o) { return o.situacao === 'ativa' || o.id === x.obra_id; });
+    var expAberta = x.tipo === 'EXPERIENCIA' && ['EM_EXPERIENCIA', 'PRORROGADO', 'PENDENTE_DECISAO'].indexOf(x.situacao) >= 0;
+    async function exec(fn, args, ok) { try { await rpc(fn, args); toast(ok, 'ok'); if (aoConcluir) await aoConcluir(); } catch (e) { toast(erroTexto(e), 'er'); } }
+    function bloco(titulo, filhos) { return el('details', { style: 'border:1px solid var(--bd);border-radius:12px;padding:10px 12px;background:var(--card2)' }, [el('summary', { text: titulo, style: 'font-weight:600;color:var(--azul)' }), el('div', { style: 'display:grid;gap:10px;margin-top:10px' }, filhos)]); }
+    if (x.tipo === 'EXPERIENCIA' && x.situacao === 'PRORROGADO') box.appendChild(el('p', { class: 'nota', text: 'Contrato já prorrogado: a lei permite uma única prorrogação (total ' + (x.periodo1_dias + (x.periodo2_dias || 0)) + ' dias).' }));
+    if (x.tipo === 'EXPERIENCIA' && (x.situacao === 'EM_EXPERIENCIA' || x.situacao === 'PENDENTE_DECISAO')) {
+      var max = 90 - x.periodo1_dias, dias = el('input', { type: 'number', min: '1', max: String(Math.max(max, 1)), value: String(Math.min(x.periodo2_dias || max, max)), style: 'max-width:120px' });
+      var prev = el('p', { class: 'msg ok' }), obsP = el('input', { placeholder: 'Observação (opcional)' }), exc = el('input', { placeholder: 'Justificativa da exceção (análise do jurídico/DP)' });
+      var retro = hojeI > x.vencimento1, bP = el('button', { type: 'button', class: 'btn', text: 'Registrar prorrogação' });
+      function calc() { var d = Number(dias.value) || 0, tot = x.periodo1_dias + d, nv = new Date(x.admissao + 'T12:00:00'); nv.setDate(nv.getDate() + tot - 1);
+        if (max < 1) { prev.className = 'msg er'; prev.textContent = 'O 1º período já tem 90 dias: prorrogação não permitida.'; bP.disabled = true; return; }
+        if (d < 1 || tot > 90) { prev.className = 'msg er'; prev.textContent = 'Bloqueado: ' + x.periodo1_dias + ' + ' + d + ' = ' + tot + ' dias. O total não pode passar de 90 (máximo ' + max + ' dias de prorrogação).'; bP.disabled = true; return; }
+        prev.className = 'msg ok'; prev.textContent = 'Novo vencimento: ' + dataBR(nv.toISOString().slice(0, 10)) + ' · total ' + tot + ' dias.'; bP.disabled = retro && !pode('contratos.excecao'); }
+      dias.oninput = calc; calc();
+      var filhos = [el('p', { class: 'nota', text: 'Início: ' + dataBR(x.admissao) + ' · vencimento atual: ' + dataBR(x.vencimento1) + ' (' + x.periodo1_dias + ' dias).' }), el('div', { class: 'acoes', style: 'align-items:end' }, [el('label', {}, ['Dias de prorrogação', dias]), el('label', { style: 'flex:1' }, ['Observação', obsP])]), prev];
+      if (retro) filhos.push(pode('contratos.excecao') ? el('div', { style: 'display:grid;gap:6px' }, [el('p', { class: 'msg av', text: 'O 1º período terminou em ' + dataBR(x.vencimento1) + '. Prorrogação após o término só como exceção analisada pelo jurídico/DP.' }), exc])
+        : el('p', { class: 'msg er', text: 'Bloqueado: o 1º período terminou em ' + dataBR(x.vencimento1) + '. Prorrogação após o término exige análise do jurídico/DP (usuário com permissão de exceção).' }));
+      filhos.push(bP);
+      bP.onclick = function () { if (retro && !exc.value.trim()) { toast('Informe a justificativa da exceção.', 'er'); return; } if (confirm('Registrar a prorrogação de ' + dias.value + ' dias para ' + x.funcionario_nome + '? Só é permitida uma prorrogação.')) exec('contrato_prorrogar', { p_contrato: x.id, p_dias: Number(dias.value), p_obs: obsP.value || null, p_excecao: retro ? exc.value : null }, 'Prorrogação registrada.'); };
+      box.appendChild(bloco('Prorrogar contrato de experiência', filhos));
+    }
+    if (expAberta) {
+      var obsD = el('input', { placeholder: 'Observação da decisão (opcional)' });
+      box.appendChild(el('div', { class: 'acoes', style: 'align-items:center' }, [obsD,
+        el('button', { type: 'button', class: 'btn sec', text: 'Efetivar', onclick: function () { if (confirm('Registrar EFETIVAÇÃO de ' + x.funcionario_nome + '?')) exec('contrato_decidir', { p_contrato: x.id, p_decisao: 'EFETIVAR', p_periodo2: null, p_obs: obsD.value }, 'Efetivação registrada.'); } }),
+        el('button', { type: 'button', class: 'btn perigo', text: 'Encerrar', onclick: function () { if (confirm('Registrar ENCERRAMENTO do contrato de ' + x.funcionario_nome + '?\n\nIsto não desliga o funcionário: o desligamento é feito em Funcionários.')) exec('contrato_decidir', { p_contrato: x.id, p_decisao: 'ENCERRAR', p_periodo2: null, p_obs: obsD.value }, 'Encerramento registrado.'); } })]));
+      var dEf = el('input', { type: 'date', value: hojeI }), obra = selecao([['', '— obra vinculada —']].concat(obras.map(function (o) { return [o.id, nomeObra(o)]; })), ''), obj = el('input', { placeholder: 'Ex.: execução da estrutura do bloco A' });
+      var tPrev = el('input', { type: 'date' }), func = el('input', { value: x.funcao || '' }), just = el('textarea', { placeholder: 'Por que o vínculo muda para Obra Certa' }), excA = el('input', { placeholder: 'Justificativa da exceção (se a data ficar após o fim da experiência)' });
+      var val = el('input', { type: 'checkbox', style: 'width:22px;height:22px;min-height:0' });
+      var fimExp = x.vencimento2 || x.vencimento1;
+      box.appendChild(bloco('Alterar tipo de contrato: Experiência → Obra Certa', [
+        el('p', { class: 'nota', text: 'Contrato atual: ' + resumoContrato(x) + '. O contrato de experiência NÃO é apagado: ele é encerrado no dia anterior à data efetiva quando a alteração for efetivada, e um novo contrato por Obra Certa é criado para o mesmo funcionário.' }),
+        el('div', { class: 'form' }, [el('label', {}, ['Data efetiva *', dEf]), el('label', {}, ['Obra vinculada *', obra]), el('label', { style: 'grid-column:1/-1' }, ['Objeto do contrato *', obj]),
+          el('label', {}, ['Previsão de término', tPrev]), el('label', {}, ['Função', func]), el('label', { style: 'grid-column:1/-1' }, ['Justificativa *', just])]),
+        pode('contratos.excecao') ? el('label', {}, ['Exceção legal (só se a data efetiva for depois de ' + dataBR(fimExp) + ')', excA]) : el('p', { class: 'nota', text: 'A data efetiva deve ficar entre ' + dataBR(x.admissao) + ' (exclusive) e ' + dataBR(fimExp) + ' + 1 dia; fora disso exige exceção do jurídico/DP.' }),
+        el('label', { style: 'flex-direction:row;align-items:center;gap:10px;font-weight:600' }, [val, 'Confirmo que as condições legais da alteração foram validadas pelo DP/jurídico']),
+        el('button', { type: 'button', class: 'btn', text: 'Registrar alteração (aguardará efetivação)', style: 'justify-self:start', onclick: function () {
+          if (!val.checked) { toast('Confirme a validação legal pelo DP/jurídico.', 'er'); return; }
+          exec('contrato_alterar_para_obra_certa', { p_contrato: x.id, p: { data_efetiva: dEf.value, obra_id: obra.value, objeto: obj.value, termino_previsto: tPrev.value, funcao: func.value, justificativa: just.value, validacao_legal: true, excecao: excA.value || null } }, 'Alteração registrada. Efetive-a na data efetiva.');
+        } })]));
+    }
+    if (x.situacao === 'AGUARDANDO_EFETIVACAO') {
+      var obsE = el('input', { placeholder: 'Observação (ex.: documento assinado em …)' }), podeEf = x.inicio <= hojeI;
+      box.appendChild(el('p', { class: 'msg av', text: 'Alteração para Obra Certa registrada por ' + (x.validacao_legal_por_nome || '—') + ', a partir de ' + dataBR(x.inicio) + '. ' + (podeEf ? 'Pronta para efetivar.' : 'Só pode ser efetivada a partir dessa data.') }));
+      box.appendChild(el('div', { class: 'acoes', style: 'align-items:center' }, [obsE,
+        el('button', { type: 'button', class: 'btn', text: 'Efetivar alteração', disabled: !podeEf, onclick: function () { if (confirm('Efetivar a alteração? A experiência será encerrada em ' + dataBR(new Date(new Date(x.inicio + 'T12:00:00').getTime() - 864e5).toISOString().slice(0, 10)) + ' e o contrato por Obra Certa ficará vigente.')) exec('contrato_alteracao_efetivar', { p_contrato: x.id, p_obs: obsE.value || null }, 'Alteração efetivada.'); } }),
+        el('button', { type: 'button', class: 'btn perigo', text: 'Cancelar alteração', onclick: function () { var m = prompt('Motivo do cancelamento (o registro e o histórico são preservados):'); if (m) exec('contrato_alteracao_cancelar', { p_contrato: x.id, p_motivo: m }, 'Alteração cancelada. O contrato de experiência continua como estava.'); } })]));
+      var cIni = el('input', { type: 'date', value: x.inicio }), cObra = selecao(obras.map(function (o) { return [o.id, nomeObra(o)]; }), x.obra_id), cObj = el('input', { value: x.objeto || '' }), cPrev = el('input', { type: 'date', value: x.termino_previsto || '' }), cMot = el('input', { placeholder: 'Motivo da correção *' });
+      box.appendChild(bloco('Corrigir dados da alteração', [el('div', { class: 'form' }, [el('label', {}, ['Data efetiva', cIni]), el('label', {}, ['Obra', cObra]), el('label', { style: 'grid-column:1/-1' }, ['Objeto', cObj]), el('label', {}, ['Previsão de término', cPrev]), el('label', {}, ['Motivo *', cMot])]),
+        el('button', { type: 'button', class: 'btn sec', text: 'Salvar correção', style: 'justify-self:start', onclick: function () { exec('contrato_alteracao_corrigir', { p_contrato: x.id, p: { data_efetiva: cIni.value, obra_id: cObra.value, objeto: cObj.value, termino_previsto: cPrev.value }, p_motivo: cMot.value }, 'Correção registrada.'); } })]));
+    }
+    if (x.tipo === 'OBRA_CERTA' && x.situacao === 'VIGENTE') {
+      var dT = el('input', { type: 'date', value: hojeI }), mT = el('input', { placeholder: 'Motivo (ex.: conclusão da etapa) *' });
+      box.appendChild(bloco('Encerrar contrato por Obra Certa', [el('div', { class: 'acoes', style: 'align-items:end' }, [el('label', {}, ['Data de término', dT]), el('label', { style: 'flex:1' }, ['Motivo', mT])]),
+        el('button', { type: 'button', class: 'btn perigo', text: 'Registrar encerramento', style: 'justify-self:start', onclick: function () { if (confirm('Encerrar o contrato por Obra Certa em ' + dataBR(dT.value) + '? Isto não desliga o funcionário.')) exec('contrato_obra_encerrar', { p_contrato: x.id, p_data: dT.value, p_motivo: mT.value }, 'Contrato encerrado.'); } })]));
+    }
+    if (x.situacao === 'CANCELADO') box.appendChild(el('button', { type: 'button', class: 'btn sec', text: 'Restaurar contrato cancelado', style: 'justify-self:start', onclick: function () { var m = prompt('Motivo da restauração:'); if (m) exec('contrato_restaurar', { p_contrato: x.id, p_motivo: m }, 'Contrato restaurado.'); } }));
+    return box.childNodes.length ? box : null;
+  }
+
   /* ================= PÁGINA: CONTRATOS DE TRABALHO (ADM, RH e autorizados — conferido também no banco) ================= */
-  var ROT_SIT_CONTRATO = { EM_EXPERIENCIA: 'Em experiência', PRORROGADO: 'Prorrogado', EFETIVADO: 'Efetivado', ENCERRADO: 'Encerrado', PENDENTE_DECISAO: 'Decisão pendente', CANCELADO: 'Cancelado' };
+  var ROT_SIT_CONTRATO = { EM_EXPERIENCIA: 'Em experiência', PRORROGADO: 'Prorrogado', EFETIVADO: 'Efetivado', ENCERRADO: 'Encerrado', PENDENTE_DECISAO: 'Decisão pendente', CANCELADO: 'Cancelado',
+    CONVERTIDO: 'Alterado p/ Obra Certa', AGUARDANDO_EFETIVACAO: 'Alteração aguardando efetivação', VIGENTE: 'Vigente' };
   var ROT_ALERTA = { VENCIDO_SEM_DECISAO: ['Vencido sem decisão', 'er'], VENCE_EM_BREVE: ['Vence em breve', 'av'], DECISAO_PENDENTE: ['Decisão pendente', 'av'], EM_DIA: ['Em dia', 'ok'], CONCLUIDO: ['Concluído', 'ne'] };
   async function lerConfigRH() {
     var l = await consulta(sb.from('rh_config').select('chave,valor'));
@@ -1053,10 +1134,12 @@
       r[1].forEach(function (f) { if (f.contrato_id) (fichM[f.contrato_id] = fichM[f.contrato_id] || []).push(f); });
       r[4].forEach(function (g) { if (g.obra_id && !obraM[g.funcionario_id]) obraM[g.funcionario_id] = g.obra_id; });
       lista = r[0].map(function (x) {
-        var f = mapaF[x.funcionario_id] || {}, aberto = ['EM_EXPERIENCIA', 'PRORROGADO', 'PENDENTE_DECISAO'].indexOf(x.situacao) >= 0;
+        var f = mapaF[x.funcionario_id] || {}, aberto = ['EM_EXPERIENCIA', 'PRORROGADO', 'PENDENTE_DECISAO', 'VIGENTE', 'AGUARDANDO_EFETIVACAO'].indexOf(x.situacao) >= 0;
         var vfin = x.vencimento_final || x.vencimento2 || x.vencimento1, prazo = x.proximo_vencimento || vfin, rh = [], outros = [], g;
-        if (x.alerta === 'VENCIDO_SEM_DECISAO') rh.push({ t: 'Contrato vencido sem decisão (venceu ' + dataBR(vfin) + ')', tipo: 'er' });
+        if (x.alerta === 'VENCIDO_SEM_DECISAO') rh.push({ t: x.tipo === 'OBRA_CERTA' ? 'Obra Certa com término previsto vencido (' + dataBR(vfin) + '): registrar encerramento ou revisar' : 'Contrato vencido sem decisão (venceu ' + dataBR(vfin) + ')', tipo: 'er' });
+        else if (x.situacao === 'AGUARDANDO_EFETIVACAO') rh.push({ t: 'Alteração para Obra Certa aguardando efetivação (a partir de ' + dataBR(x.inicio) + ')', tipo: x.inicio < hojeI ? 'er' : 'av' });
         else if (x.alerta === 'DECISAO_PENDENTE') rh.push({ t: prazo && prazo < hojeI ? 'Decisão pendente com prazo vencido (' + dataBR(prazo) + ')' : 'Decisão pendente: efetivar, prorrogar ou encerrar' + (prazo ? ' até ' + dataBR(prazo) : ''), tipo: prazo && prazo < hojeI ? 'er' : 'av' });
+        else if (x.alerta === 'VENCE_EM_BREVE' && x.tipo === 'OBRA_CERTA') rh.push({ t: 'Obra Certa com término previsto em ' + dataBR(prazo) + ': confirmar encerramento ou revisar a previsão', tipo: 'av' });
         else if (x.alerta === 'VENCE_EM_BREVE') rh.push({ t: (x.vencimento2 && hojeI > x.vencimento1 ? 'Prorrogação vence em ' : '1º período vence em ') + dataBR(prazo) + ': decidir', tipo: 'av' });
         if (aberto && f.situacao && f.situacao !== 'ativo') rh.push({ t: 'Funcionário desligado com contrato aberto: registrar o encerramento', tipo: 'av' });
         (fichM[x.id] || []).forEach(function (fi) {
@@ -1105,8 +1188,9 @@
           el('td', {}, [el('b', { text: x.funcionario_nome }), el('br'), el('small', { class: 'nota', text: (x.matricula || 's/ matrícula') + (x.funcionario_situacao !== 'ativo' ? ' · DESLIGADO' : '') + (e ? ' · ' + (e.nome_fantasia || e.razao_social) : '') })]),
           el('td', {}, [el('span', { text: o ? nomeObra(o) : '—' }), o && o.responsavel ? el('small', { class: 'nota', style: 'display:block', text: 'Resp.: ' + o.responsavel }) : null]),
           el('td', { text: dataBR(x.admissao) }),
-          el('td', { text: dataBR(x.vencimento1) + (x.vencimento2 ? ' / ' + dataBR(x.vencimento2) : '') }),
-          el('td', {}, [el('span', { class: 'selo ' + (x.situacao === 'PENDENTE_DECISAO' ? 'av' : x.situacao === 'EFETIVADO' ? 'ok' : 'ne'), text: ROT_SIT_CONTRATO[x.situacao] || x.situacao }),
+          el('td', {}, [el('span', { text: x.tipo === 'OBRA_CERTA' ? 'Desde ' + dataBR(x.inicio) + (x.termino_previsto ? ' · prev. ' + dataBR(x.termino_previsto) : '') : dataBR(x.vencimento1) + (x.vencimento2 ? ' / ' + dataBR(x.vencimento2) : '') }),
+            el('small', { class: 'nota', style: 'display:block', text: ROT_TIPO_CONTRATO[x.tipo] || x.tipo })]),
+          el('td', {}, [el('span', { class: 'selo ' + (x.situacao === 'PENDENTE_DECISAO' || x.situacao === 'AGUARDANDO_EFETIVACAO' ? 'av' : x.situacao === 'EFETIVADO' || x.situacao === 'VIGENTE' ? 'ok' : 'ne'), text: ROT_SIT_CONTRATO[x.situacao] || x.situacao }),
             x.grupo !== 4 && x.prazo ? el('small', { class: 'nota', style: 'display:block;margin-top:4px', text: 'Prazo: ' + dataBR(x.prazo) }) : null]),
           el('td', { style: 'min-width:240px' }, [pend]),
           el('td', {}, [el('button', { type: 'button', class: 'btn sec min', text: 'Abrir', onclick: function () { detalhe(x.id).catch(function (e2) { toast(erroTexto(e2), 'er'); }); } })])
@@ -1132,25 +1216,18 @@
         el('p', {}, [el('small', { text: '1º período' }), el('br'), el('b', { text: x.periodo1_dias + ' dias → ' + dataBR(x.vencimento1) })]),
         el('p', {}, [el('small', { text: '2º período (prorrogação)' }), el('br'), el('b', { text: x.periodo2_dias ? x.periodo2_dias + ' dias → ' + dataBR(x.vencimento2) : 'não definido' })]),
         el('p', {}, [el('small', { text: 'Situação' }), el('br'), el('b', { text: ROT_SIT_CONTRATO[x.situacao] + (x.decisao_por_nome ? ' · por ' + x.decisao_por_nome + ' em ' + dataHoraBR(x.decisao_em) : '') })]),
-        el('p', {}, [el('small', { text: 'Função / departamento' }), el('br'), el('b', { text: (x.funcao || '—') + ' / ' + (x.departamento || '—') })])
+        el('p', {}, [el('small', { text: 'Função / departamento' }), el('br'), el('b', { text: (x.funcao || '—') + ' / ' + (x.departamento || '—') })]),
+        el('p', {}, [el('small', { text: 'Tipo de contrato' }), el('br'), el('b', { text: ROT_TIPO_CONTRATO[x.tipo] || x.tipo })])
       ]));
+      if (x.tipo === 'OBRA_CERTA') box.appendChild(el('p', { class: 'msg ok', text: resumoContrato(x) + ' · objeto: ' + (x.objeto || '—') + (x.justificativa ? ' · justificativa: ' + x.justificativa : '') }));
       if (x.pendencia) box.appendChild(el('p', { class: 'msg av', text: x.pendencia }));
       if (x.funcionario_situacao !== 'ativo') box.appendChild(el('p', { class: 'msg av', text: 'Funcionário desligado. O contrato e as fichas continuam no histórico.' }));
       var obs = el('input', { placeholder: 'Observação da decisão (opcional)' });
       var diasP2 = el('input', { type: 'number', min: '1', max: String(90 - x.periodo1_dias), value: String(x.periodo2_dias || Math.min(cfg.p2, 90 - x.periodo1_dias)), style: 'max-width:120px' });
       async function acao(nome, args, msgOk) { try { await rpc(nome, args); toast(msgOk, 'ok'); await carregar(); await detalhe(id); } catch (e) { toast(erroTexto(e), 'er'); } }
-      if (aberto && podeGerirCt) {
-        box.appendChild(el('h2', { text: 'Registrar decisão do RH', style: 'font-size:16px' }));
-        box.appendChild(el('div', { class: 'acoes', style: 'align-items:end' }, [
-          el('label', {}, ['Dias do 2º período', diasP2]),
-          el('button', { type: 'button', class: 'btn', text: 'Prorrogar', onclick: function () {
-            if (90 - x.periodo1_dias < 1) { toast('Este contrato já tem 90 dias no 1º período: não pode ser prorrogado.', 'er'); return; }
-            if (confirm('Registrar PRORROGAÇÃO de ' + diasP2.value + ' dias para ' + x.funcionario_nome + '?')) acao('contrato_decidir', { p_contrato: id, p_decisao: 'PRORROGAR', p_periodo2: Number(diasP2.value), p_obs: obs.value }, 'Prorrogação registrada.');
-          } }),
-          el('button', { type: 'button', class: 'btn sec', text: 'Efetivar', onclick: function () { if (confirm('Registrar EFETIVAÇÃO de ' + x.funcionario_nome + '?')) acao('contrato_decidir', { p_contrato: id, p_decisao: 'EFETIVAR', p_periodo2: null, p_obs: obs.value }, 'Efetivação registrada.'); } }),
-          el('button', { type: 'button', class: 'btn perigo', text: 'Encerrar', onclick: function () { if (confirm('Registrar ENCERRAMENTO do contrato de ' + x.funcionario_nome + '?\n\nIsto não desliga o funcionário: o desligamento é feito em Funcionários.')) acao('contrato_decidir', { p_contrato: id, p_decisao: 'ENCERRAR', p_periodo2: null, p_obs: obs.value }, 'Encerramento registrado.'); } })
-        ]));
-        box.appendChild(obs);
+      var pac = painelAcoesContrato(x, async function () { await carregar(); await detalhe(id); });
+      if (pac) { box.appendChild(el('h2', { text: 'Ações do RH', style: 'font-size:16px' })); box.appendChild(pac); }
+      if (aberto && podeGerirCt && x.tipo === 'EXPERIENCIA') {
         var p1 = el('input', { type: 'number', min: '1', max: '90', value: String(x.periodo1_dias), style: 'max-width:110px' });
         var p2 = el('input', { type: 'number', min: '0', max: '89', value: x.periodo2_dias ? String(x.periodo2_dias) : '', style: 'max-width:110px', placeholder: 'vazio' });
         var mot = el('input', { placeholder: 'Motivo do ajuste' });
